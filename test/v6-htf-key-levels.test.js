@@ -10,7 +10,7 @@ import { createWorkbenchController } from '../src/exit-research/ui/controller.js
 import { workbenchFixture, UI_T, UI_P } from './fixtures/exit-research-ui.js';
 import { ready, historicalPending, T } from './fixtures/intraday-v6.js';
 
-test('HTF key levels: exact five choices with stable, independent identities', () => {
+test('HTF key levels: all five stored values retain stable, independent identities', () => {
   assert.deepEqual(Object.keys(HTF_KEY_LEVELS), ['htf_bull_breakout', 'htf_bull_pullback', 'htf_bear_breakout', 'htf_bear_cover', 'htf_range_v2']);
   assert.deepEqual(Object.values(HTF_KEY_LEVELS), ['多头突破', '多头回调', '空头突破', '空头回补', '震荡']);
   assert.equal(HTF_STRUCTURES_V3.breakout_strong_pullback_weak, '突破强&回调弱');

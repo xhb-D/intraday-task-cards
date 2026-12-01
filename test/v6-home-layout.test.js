@@ -21,7 +21,10 @@ for(const symbol of ['GC','CL','ES'])for(const lifecycle of ['none','wait','sign
   assert.ok(output.includes(big));assert.ok(output.includes(small));
   assert.ok(output.indexOf(small)<output.indexOf(big));assert.ok(output.indexOf(big)<output.indexOf('交易方向</span>'));
   assert.ok(!output.includes('direction-note'));assert.ok(output.includes(`aria-label="${symbol} HTF关键位"`));assert.ok(output.includes(`aria-label="${symbol} 日内偏见"`));
-  assert.equal((output.match(/data-action="structure"/g)||[]).length,5);assert.equal((output.match(/data-action="bias"/g)||[]).length,3);assert.equal((output.match(/data-action="setup"/g)||[]).length,3);
+  assert.equal((output.match(/data-action="structure"/g)||[]).length,3);assert.equal((output.match(/data-action="bias"/g)||[]).length,3);assert.equal((output.match(/data-action="setup"/g)||[]).length,3);
+  assert.match(output, /aria-expanded="false"[^>]*>展开持仓与新交易机会/);
+  assert.match(output, /class="active-trades"[^>]* hidden>/);
+  assert.match(output, /class="new-opportunity" hidden>/);
   assert.equal(state.cards[symbol].structure3m,beforeSetup);assert.deepEqual(state,before);
 });
 test('Home layout DOM: unique Risk mount follows history inside home; Chime alone retains the top mount',()=>{

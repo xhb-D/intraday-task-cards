@@ -46,7 +46,7 @@ let restoredNotice = '';
 let archiveQuery = '';
 let managementSubmissionSequence = 0;
 let currentDay = '';
-let collapsedCards = new Set();
+let collapsedCards = new Set(ORDER);
 let storage = null;
 let commodityPreferences = null;
 let unified = null;
@@ -170,7 +170,8 @@ function load() {
 function mutate(message, symbol, opportunityId = null) {
   intradayV6.assertV6State(state); const saved = persist(); renderAll();
   const focusTarget = opportunityId ? document.getElementById(captureUi.domId(opportunityId))?.querySelector('.state-title') : null;
-  (focusTarget || document.querySelector(`article[data-symbol="${symbol}"] .new-opportunity h3`))?.focus({ preventScroll: true });
+  const fallback = collapsedCards.has(symbol) ? '.card-toggle' : '.new-opportunity h3';
+  (focusTarget || document.querySelector(`article[data-symbol="${symbol}"] ${fallback}`))?.focus({ preventScroll: true });
   announce(saved ? message : '本次操作未保存；任务状态保持原值，请检查保存提示。');
 }
 function captureDataCurrent() {
@@ -269,7 +270,12 @@ function handleAction(button) {
     commodityDashboardEl.querySelector('[data-action="toggle-commodity-manager"]')?.focus({ preventScroll: true }); announce(`${symbol} 已隐藏；状态与记录保持不变`); return;
   }
   if (pending || corruption || writeLocked() || button.disabled) return;
-  if (action === 'toggle-collapse') { collapsedCards = toggleCardCollapsed(collapsedCards,symbol); renderAll(); return; }
+  if (action === 'toggle-collapse') {
+    collapsedCards = toggleCardCollapsed(collapsedCards, symbol);
+    renderAll();
+    document.querySelector(`article[data-symbol="${symbol}"] .card-toggle`)?.focus({ preventScroll: true });
+    return;
+  }
   if (!captureDataCurrent()) return;
   const record = state.records.find(record => record.id === opportunityId && record.symbol === symbol);
   if (['stop-edit','stop-cancel','bof-to-pb','bof-revert','management-switch','entry','stage','end','trade-exit'].includes(action) && !record) return;

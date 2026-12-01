@@ -127,7 +127,30 @@ test('M2 full backup: recovery audit, flatten groups, complete manual chains and
   const store=memory(JSON.stringify(restored)),reloaded=loadUnified(store).state.sections.intraday.state;assert.deepEqual(reloaded,state);assert.equal(v6.activeTradesForSymbol(reloaded,'GC').length,2);assert.ok(v6.activeOpportunityForSymbol(reloaded,'GC'));assert.equal(reloaded.records.find(r=>r.id===a.id).researchCapture.manualEvents.length,4);
 });
 
-test('M2 production preferences: hide/collapse never alter records or manual events',()=>{const {state,a}=pair();v6.recordInitialStop(state,a.id,90,T+30);const h=bundleHarness(state),raw=h.raw();h.click('toggle-collapse');h.click('toggle-collapse');assert.equal(h.raw(),raw);h.click('hide-card');assert.equal(h.raw(),raw);assert.doesNotMatch(h.html(),/data-symbol="GC"/);assert.deepEqual(h.errors,[]);});
+test('M2 production preferences: trades start hidden, expand per card and never change records', () => {
+  const {state,a}=pair();v6.recordInitialStop(state,a.id,90,T+30);
+  const h=bundleHarness(state), raw=h.raw();
+  const card = symbol => h.html().match(new RegExp(`<article[^>]*data-symbol="${symbol}"[^]*?</article>`))[0];
+  const hiddenHoldings = /class="active-trades"[^>]* hidden>/;
+  const hiddenOpportunities = /class="new-opportunity" hidden>/;
+  assert.match(card('GC'), hiddenHoldings);
+  assert.match(card('GC'), hiddenOpportunities);
+  h.click('toggle-collapse');
+  assert.match(card('GC'), /aria-expanded="true"[^>]*>收起持仓与新交易机会/);
+  assert.doesNotMatch(card('GC'), hiddenHoldings);
+  assert.doesNotMatch(card('GC'), hiddenOpportunities);
+  assert.match(card('CL'), hiddenHoldings);
+  assert.match(card('CL'), hiddenOpportunities);
+  assert.match(bundleHarness(undefined,{raw}).html(), hiddenHoldings);
+  h.click('toggle-collapse');
+  assert.match(card('GC'), hiddenHoldings);
+  assert.match(card('GC'), hiddenOpportunities);
+  assert.equal(h.raw(), raw);
+  h.click('hide-card');
+  assert.equal(h.raw(), raw);
+  assert.doesNotMatch(h.html(), /data-symbol="GC"/);
+  assert.deepEqual(h.errors, []);
+});
 test('M2 production save failure: quota keeps prior truth and never announces successful capture',()=>{const {state,a}=pair(),backing=memory(JSON.stringify(makeUnified(makeEnvelope(state,T+50))),(op,key)=>{if(op==='set'&&key===UNIFIED_KEY)throw new Error('quota');}),h=bundleHarness(state,{backing}),raw=h.raw();h.click('bof-to-pb',a.id);assert.equal(h.raw(),raw);assert.match(h.document.querySelector('#announcer').textContent,/本次操作未保存/);assert.doesNotMatch(h.html(),/当前管理：PB/);assert.equal(h.saved().sections.intraday.state.revision,state.revision);});
 
 test('V6 simplified Setup: old htf_pb History still renders its original name and JSON loads unchanged',()=>{

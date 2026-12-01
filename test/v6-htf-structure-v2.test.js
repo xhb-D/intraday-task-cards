@@ -19,12 +19,13 @@ function setup(structure, direction='long') {
   v6.changeStructure(state,'GC',structure);v6.changeDirection(state,'GC',direction,T+1);
   return state;
 }
-test('HTF UI: five current key-level choices; historical V2 dictionaries unchanged on every card',()=>{
+test('HTF UI: three current key-level choices; historical V2 dictionaries remain readable',()=>{
   assert.deepEqual(Object.keys(structures),keys);assert.deepEqual(Object.values(structures),labels);
   for(const symbol of ['GC','CL','ES']){
     const html=captureUi.renderCard(v6.createWorkspace(T),symbol),section=html.match(/<section class="classifier structure-field">([^]*?)<\/section>/)[1];
     const buttons=[...section.matchAll(/<button[^>]*data-action="structure"[^>]*data-value="([^"]+)"[^>]*>([^]*?)<\/button>/g)];
-    assert.deepEqual(buttons.map(m=>m[1]),Object.keys(v5.HTF_KEY_LEVELS));assert.deepEqual(buttons.map(m=>m[2]),Object.values(v5.HTF_KEY_LEVELS).map(s=>s.replace(/&/g,'&amp;')));
+    assert.deepEqual(buttons.map(m=>m[1]), ['htf_bull_breakout', 'htf_bear_breakout', 'htf_range_v2']);
+    assert.deepEqual(buttons.map(m=>m[2]), ['多头突破', '空头突破', '震荡']);
     assert.ok(html.indexOf('TPO 确认价格拒绝和接受（尾部&amp;单打印&amp;弱端点）')<html.indexOf('趋势 FVG/震荡 OB 波段极值点'));
     assert.ok(html.indexOf('趋势 FVG/震荡 OB 波段极值点')<html.indexOf('交易方向</span>'));
     assert.doesNotMatch(html,/direction-note|小偏见方向|大偏见方向/);
