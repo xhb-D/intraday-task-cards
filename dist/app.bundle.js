@@ -3333,7 +3333,7 @@ function createOutputAdapter(environment = globalThis) {
     const hhmm = timeLabel(boundaryMs).slice(0, 5);
     let sound = { ok: false, reason: '已取消声音输出。' };
     if (await canOutput()) sound = beep(kind === 'main' ? 3 : 1);
-    const speech = kind === 'main' ? `现在时间，${hhmm}。` : `距离${hhmm}报时还有${earlySeconds}秒`;
+    const speech = kind === 'main' ? `现在${hhmm}` : `距离报时${earlySeconds}秒`;
     let speechResult = { status: 'off' };
     if (chime?.voiceEnabled) speechResult = await canOutput() ? speak(speech, chime) : { status: 'skipped', message: '已取消语音输出。' };
     let notification = { status: 'off' };
