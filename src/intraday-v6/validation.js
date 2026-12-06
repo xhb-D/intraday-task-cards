@@ -1,5 +1,6 @@
 import { assertExpectationChain, legacyCaptureProjection } from './expectations.js';
-import { ORDER, BIASES, STRUCTURES_3M, HTF_STRUCTURES_V2, HTF_STRUCTURES_V3, HTF_KEY_LEVELS, DIRECTIONS, SETUPS, SETUP_LABELS, CREATABLE_SETUPS, assertState as assertV5State, createWorkspace as createV5Workspace } from '../model.js';
+import { validateDecision } from './daily-bias.js';
+import { markBiasRecordView, ORDER, BIASES, STRUCTURES_3M, HTF_STRUCTURES_V2, HTF_STRUCTURES_V3, HTF_KEY_LEVELS, DIRECTIONS, SETUPS, SETUP_LABELS, CREATABLE_SETUPS, assertState as assertV5State, createWorkspace as createV5Workspace } from '../model.js';
 import { effectiveDirectionForSymbol } from './queries.js';
 
 export const SCHEMA_VERSION = 6;
@@ -48,6 +49,7 @@ export function singleRecordV5View(record) {
     state.cards[record.symbol].direction = record.direction;
     state.cards[record.symbol].opportunity = businessRecord;
   }
+  if (Object.hasOwn(record,'dailyBiasAtRegistration')) markBiasRecordView(state);
   return state;
 }
 
@@ -86,6 +88,17 @@ export function assertV6State(state) {
     ids.add(record.id);
     if (!own(STRUCTURES_3M, record.structure3mAtRegistration) && !own(HTF_STRUCTURES_V2, record.structure3mAtRegistration) && !own(HTF_STRUCTURES_V3, record.structure3mAtRegistration) && !own(HTF_KEY_LEVELS, record.structure3mAtRegistration)) fail('V6_RECORD_INVALID', `${path}.structure3mAtRegistration`);
     if (!own(SETUP_LABELS, record.type)) fail('V6_RECORD_INVALID', `${path}.type`);
+    for (const key of ['dailyBiasAtRegistration','dailyBiasAtEntry']) {
+      if (!own(record,key)) continue;
+      const snapshot = record[key];
+      validateDecision(snapshot);
+      if (record.direction !== snapshot.direction) fail('V6_RECORD_INVALID',path);
+      if (key === 'dailyBiasAtRegistration') {
+        const plan = snapshot.plans[snapshot.scheme === 'both' ? 'conservative' : snapshot.scheme];
+        if (record.structure3mAtRegistration !== 'unjudged' || record.biasAtRegistration !== plan.bias || !own(CREATABLE_SETUPS,record.type)) fail('V6_RECORD_INVALID',path);
+      } else if (record.enteredAt === null) fail('V6_RECORD_INVALID',path);
+    }
+    if (record.dailyBiasAtRegistration && record.enteredAt !== null && !record.dailyBiasAtEntry) fail('V6_RECORD_INVALID',path);
     assertExpectationChain(record);
     // New Setup identities have no approved BOF conversion semantics.
     if (own(CREATABLE_SETUPS, record.type) && record.researchCapture.manualEvents.some(e => e.type.startsWith('BOF_TO_PB_'))) fail('V6_RECORD_INVALID', path);

@@ -5,7 +5,13 @@ import { fullTime, captureRecordProgress } from './capture-persistence.js';
 export function renderHistoryArchive(state, query = '') {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const records = intradayV6.archivedRecords(state, query);
-  return records.map(record => `<tr><td data-label="登记时间 / ID">${esc(fullTime(record.registeredAt))}<small>${esc(record.id)}</small></td><td data-label="品种 / 方向">${esc(record.symbol)} · ${esc(DIRECTIONS[record.direction])}</td><td data-label="原始 Setup / 人工管理">${esc(SETUP_LABELS[record.type])}${intradayV6.currentManagement(record) ? `<small>人工管理：${esc(intradayV6.currentManagement(record))}</small>` : ''}</td><td data-label="结束事实">${captureRecordProgress(record)}<small>${esc(fullTime(record.endedAt))}</small></td><td data-label="查看"><button type="button" data-expectation-history="${esc(record.id)}">预期与完整历史</button></td></tr>`).join('');
+  const decisionText = (title,decision) => {
+    if (!decision) return '';
+    const plan = decision.plans[decision.scheme === 'both' ? 'conservative' : decision.scheme];
+    const name = intradayV6.schemeNames[decision.scheme] || '保守 · 激进一致';
+    return `<small>${title}：${name} · ${intradayV6.dashboardBiases[plan.bias]} · ${plan.temporary ? '临时' : ''}${intradayV6.permissions[plan.permission]}</small>`;
+  };
+  return records.map(record => `<tr><td data-label="登记时间 / ID">${esc(fullTime(record.registeredAt))}<small>${esc(record.id)}</small></td><td data-label="品种 / 方向">${esc(record.symbol)} · ${esc(DIRECTIONS[record.direction])}${decisionText('登记',record.dailyBiasAtRegistration)}${decisionText('入场',record.dailyBiasAtEntry)}</td><td data-label="原始 Setup / 人工管理">${esc(SETUP_LABELS[record.type])}${intradayV6.currentManagement(record) ? `<small>人工管理：${esc(intradayV6.currentManagement(record))}</small>` : ''}</td><td data-label="结束事实">${captureRecordProgress(record)}<small>${esc(fullTime(record.endedAt))}</small></td><td data-label="查看"><button type="button" data-expectation-history="${esc(record.id)}">预期与完整历史</button></td></tr>`).join('');
 }
 
 // Full backup restores remain explicit replacement, but may not erase an existing

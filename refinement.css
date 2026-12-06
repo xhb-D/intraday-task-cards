@@ -234,3 +234,54 @@
 .archive-entry .history-module-nav{position:static;justify-content:flex-end;gap:20px;flex-wrap:wrap;padding:0 13px}
 .archive-module{padding:16px;min-width:0}.archive-module h2{font-size:20px}.archive-module h2 small{font-size:12px;color:var(--text-secondary);font-weight:400}.archive-module>p{margin:10px 0;color:var(--text-secondary);line-height:1.6}.archive-search{display:flex;align-items:center;gap:10px;margin:14px 0}.archive-search input{min-width:0;flex:1;padding:9px;border:1px solid var(--border-primary);border-radius:6px;background:var(--bg-control);color:var(--text-primary)}.archive-module td small{display:block;overflow-wrap:anywhere;color:var(--text-secondary);margin-top:5px}.archive-module .history-body{overflow-x:auto}.archive-module table{table-layout:fixed;min-width:600px}.archive-module td{overflow-wrap:anywhere}.archive-module button{white-space:normal}
 @media(max-width:620px){.archive-module table{min-width:0;table-layout:auto;width:100%}.archive-module thead{display:none}.archive-module tbody,.archive-module tr,.archive-module td{display:block;min-width:0}.archive-module tr{padding:10px 0;border-top:1px solid var(--border-primary)}.archive-module td,.archive-module td:first-child{padding:6px 0;border:0;white-space:normal}.archive-module td::before{content:attr(data-label);display:block;margin-bottom:4px;font-size:11px;color:var(--text-secondary)}}
+
+/* Daily Bias preview */
+.db-board { display:grid; gap:.8rem; margin:.6rem 0; min-width:0 }
+.db-field { display:grid; gap:5px }
+.db-field strong,.db-notes summary { font-size:13px }
+.db-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px }
+.db-column { display:grid; min-width:0; align-content:start; gap:.65rem; padding:clamp(6px,1vw,12px); border-radius:10px }
+.db-column[data-plan=conservative] { background:light-dark(#f5f0e8,#332f29) }
+.db-column[data-plan=aggressive] { background:light-dark(#eaf1f8,#273341) }
+.db-column > b { font-size:14px }
+.db-column .db-chip { width:fit-content; max-width:100%; min-width:0; white-space:normal }
+.db-chip[data-scheme=both] { width:100%; justify-content:flex-start }
+.db-chip { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; min-height:38px; padding:5px 10px; border-radius:9px; font-weight:650; border:1px solid var(--chip-color); color:var(--chip-color); background:color-mix(in srgb,var(--chip-color) 9%,var(--bg-surface)); }
+.db-chip small { font-size:11px; color:var(--text-secondary); font-weight:500 }
+.db-chip { --chip-color:var(--text-primary) }
+.db-chip[data-tone=bullish],.db-chip[data-tone=long_only] { --chip-color:light-dark(#176341,#75deac) }
+.db-chip[data-tone=bearish],.db-chip[data-tone=short_only] { --chip-color:light-dark(#a02739,#ffa0aa) }
+.db-chip[data-tone=paused] { --chip-color:light-dark(#914700,#ffba72) }
+.db-chip[data-tone=range_edges] { --chip-color:light-dark(#205eb1,#98c7ff) }
+.db-chip[data-tone=neutral] { background:#343a42; color:#fafafa; border-color:#58616b }
+.db-chip[data-tone=neutral] small { color:#e1e4e7 }
+.db-notes { border-top:1px solid var(--border); padding-top:5px; color:var(--text-secondary) }
+.db-notes summary { cursor:pointer; padding:5px 0 }
+.db-notes section { padding:.5rem 0 }
+.db-notes p { white-space:pre-wrap; overflow-wrap:anywhere; margin:4px 0 }
+#bias-dialog { width:min(420px,calc(100vw - 24px)); box-sizing:border-box; max-height:85dvh; overflow:auto }
+.db-body { display:grid; gap:.75rem }
+.db-body fieldset { border:1px solid var(--border); border-radius:8px; padding:8px; min-width:0 }
+.db-body label { display:inline-flex; align-items:center; gap:4px; padding:6px; flex-wrap:wrap }
+.db-body label:has(textarea) { display:grid }
+.db-body [hidden] { display:none!important }
+.db-body textarea { width:100%; min-width:0; box-sizing:border-box; background:var(--bg-surface); color:var(--text-primary); font:inherit }
+.db-body button { margin:6px 0; min-height:36px }
+.db-chip[data-tone=unset] { border-style:dashed; background:transparent; color:var(--text-secondary); }
+
+.db-states { display:grid; gap:.8rem; min-width:0 }
+.db-note-trigger { justify-self:start; min-height:36px; padding:4px 8px; font:inherit; font-size:13px; color:var(--text-secondary); border:0; border-radius:6px; background:transparent; cursor:pointer }
+.db-note-trigger:hover,.db-note-trigger[aria-expanded=true] { color:var(--text-primary); background:var(--bg-surface-secondary) }
+.db-note-popup { position:fixed; z-index:100; box-sizing:border-box; overflow:auto; overscroll-behavior:contain; padding:8px; border:1px solid var(--border); border-radius:10px; background:var(--bg-surface); color:var(--text-primary); box-shadow:0 5px 22px #0003; font-size:12px; line-height:1.45 }
+.db-note-popup header { display:flex; align-items:center; justify-content:space-between; padding:2px 6px }
+.db-note-popup button { font:inherit; color:inherit; padding:3px 7px; border-radius:5px; border:0; background:transparent; cursor:pointer }
+.db-note-plan { margin-top:5px }
+.db-note-plan header { background:light-dark(#f5f0e8,#332f29); border-radius:5px }
+.db-note-plan[data-plan=aggressive] header { background:light-dark(#eaf1f8,#273341) }
+.db-note-plan dl { display:grid; grid-template-columns:auto 1fr; gap:3px 7px; margin:5px 6px }
+.db-note-plan dt { color:var(--text-secondary) }
+.db-note-plan dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
+.db-note-plan label { display:grid; margin:4px }
+.db-note-plan textarea { box-sizing:border-box; width:100%; resize:vertical; font:inherit; background:var(--bg-surface); color:var(--text-primary); border:1px solid var(--border); border-radius:4px }
+.db-note-popup [data-note-save] { display:block; margin-left:auto; background:var(--bg-surface-secondary) }
+@media (pointer:coarse) { .db-note-popup button,.db-note-trigger { min-height:40px } .db-note-plan textarea { font-size:16px } }

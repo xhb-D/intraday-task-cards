@@ -1373,6 +1373,12 @@ function instruction(card) {
 function assertState(state) { return assertWorkspaceState(state, SCHEMA_VERSION); }
 function assertV4State(state) { return assertWorkspaceState(state, V4_SCHEMA_VERSION); }
 
+// Detached, validated Daily Bias record views share the existing lifecycle checks.
+const biasRecordViews = new WeakSet();
+function markBiasRecordView(view) { biasRecordViews.add(view); return view; }
+function validRegistrationBias(state, bias) {
+  return own(BIASES,bias) || (bias === 'unset' && biasRecordViews.has(state));
+}
 function assertWorkspaceState(state, version) {
   if (!state || state.schemaVersion !== version || !Array.isArray(state.records) || !Array.isArray(state.migrationAudit) || !Number.isSafeInteger(state.sequence) || !Number.isSafeInteger(state.revision)) throw stateError('状态结构无效', 'state');
   const active = new Map(); const ids = new Set();
@@ -1382,7 +1388,7 @@ function assertWorkspaceState(state, version) {
     const opportunity = card.opportunity; if (!opportunity) continue;
     const holding = stateOf(card) === 'position';
     if (typeof opportunity.id !== 'string' || opportunity.id.trim() === '' || card.direction === 'none' || opportunity.symbol !== symbol || opportunity.direction !== card.direction || !newSetup(opportunity.type) || !ATTENTION.includes(opportunity.attention) || opportunity.endedAt !== null || opportunity.reason !== null || active.has(opportunity.id)) throw stateError('活动机会无效', `cards.${symbol}.opportunity`);
-    if (opportunity.zone !== null || !safeTime(opportunity.createdAt) || !safeTime(opportunity.registeredAt) || opportunity.registeredAt < opportunity.createdAt || !own(BIASES, opportunity.biasAtRegistration) || !own(STRUCTURES_3M, opportunity.structure3mAtRegistration) || opportunity.structure3mAtRegistration === 'unjudged' || opportunity.invalidReason !== null || opportunity.migrationReason !== null) throw stateError('活动机会字段无效', `cards.${symbol}.opportunity`);
+    if (opportunity.zone !== null || !safeTime(opportunity.createdAt) || !safeTime(opportunity.registeredAt) || opportunity.registeredAt < opportunity.createdAt || !validRegistrationBias(state, opportunity.biasAtRegistration) || !own(STRUCTURES_3M, opportunity.structure3mAtRegistration) || (opportunity.structure3mAtRegistration === 'unjudged' && !biasRecordViews.has(state)) || opportunity.invalidReason !== null || opportunity.migrationReason !== null) throw stateError('活动机会字段无效', `cards.${symbol}.opportunity`);
     if ((opportunity.enteredAt !== null && !safeTime(opportunity.enteredAt)) || !Array.isArray(opportunity.stages) || !opportunity.stages.length) throw stateError('活动机会时间字段无效', `cards.${symbol}.opportunity`);
     const last = assertTimeline(opportunity, `cards.${symbol}.opportunity`, true);
     if (last.start !== opportunity.stageSince || last.state !== stateOf(card) || (opportunity.enteredAt !== null) !== holding) throw stateError('阶段状态无效', `cards.${symbol}.opportunity.stages`);
@@ -1391,7 +1397,7 @@ function assertWorkspaceState(state, version) {
   }
   for (const [index, record] of state.records.entries()) {
     const path = `records.${index}`;
-    if (!record || typeof record.id !== 'string' || record.id.trim() === '' || ids.has(record.id) || Object.hasOwn(record, 'zoneDraft') || !ORDER.includes(record.symbol) || !validSetup(record.type) || !['long', 'short'].includes(record.direction) || !own(BIASES, record.biasAtRegistration) || !own(STRUCTURES_3M, record.structure3mAtRegistration) || !safeTime(record.createdAt) || !safeTime(record.registeredAt) || !safeTime(record.stageSince) || !Array.isArray(record.stages) || !record.stages.length) throw stateError('记录无效', path);
+    if (!record || typeof record.id !== 'string' || record.id.trim() === '' || ids.has(record.id) || Object.hasOwn(record, 'zoneDraft') || !ORDER.includes(record.symbol) || !validSetup(record.type) || !['long', 'short'].includes(record.direction) || !validRegistrationBias(state, record.biasAtRegistration) || !own(STRUCTURES_3M, record.structure3mAtRegistration) || !safeTime(record.createdAt) || !safeTime(record.registeredAt) || !safeTime(record.stageSince) || !Array.isArray(record.stages) || !record.stages.length) throw stateError('记录无效', path);
     if (newSetup(record.type) ? record.zone !== null : typeof record.zone !== 'string' || !record.zone.trim()) throw stateError('记录关键位置字段无效', `${path}.zone`);
     if (!['wait', 'signal'].includes(record.attention) || (record.enteredAt !== null && !safeTime(record.enteredAt)) || (record.endedAt !== null && !safeTime(record.endedAt))) throw stateError('记录时间或阶段无效', path);
     if (record.invalidReason !== null && !['structure_change', 'bias_change'].includes(record.invalidReason)) throw stateError('失效原因无效', `${path}.invalidReason`);
@@ -1798,7 +1804,7 @@ function reportDiagnostic(error, context) {
 
 
 const intradayV6 = (() => {
-const v6Modules = {'src/model.js': {ORDER,SCHEMA_VERSION,V4_SCHEMA_VERSION,LEGACY_SCHEMA_VERSION,BIASES,STRUCTURES_3M,VISIBLE_STRUCTURES_3M,HTF_STRUCTURES_V2,HTF_STRUCTURES_V3,HTF_KEY_LEVELS,DIRECTIONS,SETUPS,HISTORICAL_V6_SETUPS,CREATABLE_SETUPS,LEGACY_SETUPS,SETUP_LABELS,STAGES,RESULTS,ATTENTION,copy,stateOf,hasRecord,setupLabel,isDirectionAllowed,isSetupAllowed,holdingConflictWarning,recordSnapshot,createWorkspace,changeBias,changeDirection,changeStructure,chooseSetup,setStage,markEntered,endOpportunity,markExited,deleteRecord,recordProgress,instruction,assertState,assertV4State,assertLegacyState,migrateV3Workspace,migrateV4Workspace,migrateWorkspace,researchSetupClass,effectiveInitialStop,effectiveBofToPbEvent,derivedManagementState,formatStopPrice,recordInitialStop,correctInitialStop,recordBofToPb,revertBofToPb}};
+const v6Modules = {'src/model.js': {ORDER,SCHEMA_VERSION,V4_SCHEMA_VERSION,LEGACY_SCHEMA_VERSION,BIASES,STRUCTURES_3M,VISIBLE_STRUCTURES_3M,HTF_STRUCTURES_V2,HTF_STRUCTURES_V3,HTF_KEY_LEVELS,DIRECTIONS,SETUPS,HISTORICAL_V6_SETUPS,CREATABLE_SETUPS,LEGACY_SETUPS,SETUP_LABELS,STAGES,RESULTS,ATTENTION,copy,stateOf,hasRecord,setupLabel,isDirectionAllowed,isSetupAllowed,holdingConflictWarning,recordSnapshot,createWorkspace,changeBias,changeDirection,changeStructure,chooseSetup,setStage,markEntered,endOpportunity,markExited,deleteRecord,recordProgress,instruction,assertState,assertV4State,markBiasRecordView,assertLegacyState,migrateV3Workspace,migrateV4Workspace,migrateWorkspace,researchSetupClass,effectiveInitialStop,effectiveBofToPbEvent,derivedManagementState,formatStopPrice,recordInitialStop,correctInitialStop,recordBofToPb,revertBofToPb}};
 v6Modules["src/intraday-v6/expectations.js"] = (() => {
 // Manual Decision Truth. No market/broker inference and no writable derived state.
 const EXPECTATION_LIMIT = 200;
@@ -1958,9 +1964,79 @@ function archivedRecords(state, query = '') {
 
 return {assertSymbol,activeOpportunityForSymbol,activeTradesForSymbol,effectiveDirectionForSymbol,recordLifecycleState,archivedRecords};
 })();
+v6Modules["src/intraday-v6/daily-bias.js"] = (() => {
+const { ORDER, BIASES } = v6Modules["src/model.js"];
+const schemeNames = Object.freeze({ conservative: '保守', aggressive: '激进' });
+const dashboardBiases = Object.freeze({unset:'未设置', ...BIASES});
+const permissions = Object.freeze({ unset:'未设置', long_only: '只找多', short_only: '只找空', range_edges: '低多高空', paused: '暂停' });
+const keysMatch = (object, keys) => object && typeof object === 'object' && !Array.isArray(object) && Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object,key));
+const validTime = time => Number.isSafeInteger(time) && time >= 0;
+function check(ok) {
+  if (!ok) throw Object.assign(new Error('Daily Bias 数据无效'), {code:'DAILY_BIAS_INVALID',path:'dailyBias'});
+}
+function validPlan(plan) {
+  return keysMatch(plan,['bias','permission','temporary','basis','reviewCondition','updatedAt']) &&
+    Object.hasOwn(dashboardBiases,plan.bias) && Object.hasOwn(permissions,plan.permission) &&
+    typeof plan.temporary === 'boolean' && (!plan.temporary || ['long_only','short_only'].includes(plan.permission)) &&
+    typeof plan.basis === 'string' && typeof plan.reviewCondition === 'string' && (plan.updatedAt === null || validTime(plan.updatedAt));
+}
+function createBiasBoard(cards, demo = false) {
+  const result = {version:1,cards:{}};
+  for (const symbol of ORDER) {
+    const plans = {};
+    for (const scheme of Object.keys(schemeNames)) {
+      plans[scheme] = {bias:cards[symbol].bias,permission:'paused',temporary:false,basis:'',reviewCondition: demo ? '' : '待人工复核',updatedAt:null};
+    }
+    result.cards[symbol] = plans;
+  }
+  if (demo) {
+    for (const plan of Object.values(result.cards.GC)) Object.assign(plan,{bias:'bullish',permission:'long_only'});
+    result.cards.CL.conservative.bias = 'bearish';
+    Object.assign(result.cards.CL.aggressive,{permission:'long_only',temporary:true});
+  }
+  return result;
+}
+function validateBiasBoard(board) {
+  check(keysMatch(board,['version','cards']) && board.version === 1 && keysMatch(board.cards,ORDER));
+  for (const pair of Object.values(board.cards)) check(keysMatch(pair,Object.keys(schemeNames)) && Object.values(pair).every(validPlan));
+}
+function permissionMatches(plan,direction) {
+  return ['long','short'].includes(direction) && (plan.permission === 'range_edges' || plan.permission === direction + '_only');
+}
+function samePermission(pair) {
+  return pair.aggressive.permission === pair.conservative.permission && pair.aggressive.temporary === pair.conservative.temporary;
+}
+function executionChoices(pair,lock = null) {
+  return snapshotChoices(pair,lock).filter(({scheme}) =>
+    pair[scheme === 'both' ? 'conservative' : scheme].permission !== 'range_edges');
+}
+function snapshotChoices(pair,lock) {
+  const same = samePermission(pair) && pair.conservative.bias === pair.aggressive.bias;
+  const choices = [];
+  for (const scheme of same ? ['both'] : Object.keys(schemeNames)) {
+    const plan = pair[scheme === 'both' ? 'conservative' : scheme];
+    for (const direction of ['long','short']) {
+      if ((!lock || lock === direction) && permissionMatches(plan,direction)) choices.push({scheme,direction});
+    }
+  }
+  return choices;
+}
+function decisionSnapshot(pair,scheme,direction) {
+  check(executionChoices(pair).some(item => item.scheme === scheme && item.direction === direction));
+  return {version:1,scheme,direction,plans:structuredClone(pair)};
+}
+function validateDecision(snapshot) {
+  check(keysMatch(snapshot,['version','scheme','direction','plans']) && snapshot.version === 1 &&
+    keysMatch(snapshot.plans,Object.keys(schemeNames)) && Object.values(snapshot.plans).every(validPlan));
+  check(snapshotChoices(snapshot.plans).some(item => item.scheme === snapshot.scheme && item.direction === snapshot.direction));
+}
+
+return {schemeNames,dashboardBiases,permissions,validPlan,createBiasBoard,validateBiasBoard,permissionMatches,samePermission,executionChoices,decisionSnapshot,validateDecision};
+})();
 v6Modules["src/intraday-v6/validation.js"] = (() => {
 const { assertExpectationChain, legacyCaptureProjection } = v6Modules["src/intraday-v6/expectations.js"];
-const { ORDER, BIASES, STRUCTURES_3M, HTF_STRUCTURES_V2, HTF_STRUCTURES_V3, HTF_KEY_LEVELS, DIRECTIONS, SETUPS, SETUP_LABELS, CREATABLE_SETUPS, assertState: assertV5State, createWorkspace: createV5Workspace } = v6Modules["src/model.js"];
+const { validateDecision } = v6Modules["src/intraday-v6/daily-bias.js"];
+const { markBiasRecordView, ORDER, BIASES, STRUCTURES_3M, HTF_STRUCTURES_V2, HTF_STRUCTURES_V3, HTF_KEY_LEVELS, DIRECTIONS, SETUPS, SETUP_LABELS, CREATABLE_SETUPS, assertState: assertV5State, createWorkspace: createV5Workspace } = v6Modules["src/model.js"];
 const { effectiveDirectionForSymbol } = v6Modules["src/intraday-v6/queries.js"];
 const SCHEMA_VERSION = 6;
 const safeTime = value => Number.isSafeInteger(value) && value >= 0;
@@ -2008,6 +2084,7 @@ function singleRecordV5View(record) {
     state.cards[record.symbol].direction = record.direction;
     state.cards[record.symbol].opportunity = businessRecord;
   }
+  if (Object.hasOwn(record,'dailyBiasAtRegistration')) markBiasRecordView(state);
   return state;
 }
 
@@ -2046,6 +2123,17 @@ function assertV6State(state) {
     ids.add(record.id);
     if (!own(STRUCTURES_3M, record.structure3mAtRegistration) && !own(HTF_STRUCTURES_V2, record.structure3mAtRegistration) && !own(HTF_STRUCTURES_V3, record.structure3mAtRegistration) && !own(HTF_KEY_LEVELS, record.structure3mAtRegistration)) fail('V6_RECORD_INVALID', `${path}.structure3mAtRegistration`);
     if (!own(SETUP_LABELS, record.type)) fail('V6_RECORD_INVALID', `${path}.type`);
+    for (const key of ['dailyBiasAtRegistration','dailyBiasAtEntry']) {
+      if (!own(record,key)) continue;
+      const snapshot = record[key];
+      validateDecision(snapshot);
+      if (record.direction !== snapshot.direction) fail('V6_RECORD_INVALID',path);
+      if (key === 'dailyBiasAtRegistration') {
+        const plan = snapshot.plans[snapshot.scheme === 'both' ? 'conservative' : snapshot.scheme];
+        if (record.structure3mAtRegistration !== 'unjudged' || record.biasAtRegistration !== plan.bias || !own(CREATABLE_SETUPS,record.type)) fail('V6_RECORD_INVALID',path);
+      } else if (record.enteredAt === null) fail('V6_RECORD_INVALID',path);
+    }
+    if (record.dailyBiasAtRegistration && record.enteredAt !== null && !record.dailyBiasAtEntry) fail('V6_RECORD_INVALID',path);
     assertExpectationChain(record);
     // New Setup identities have no approved BOF conversion semantics.
     if (own(CREATABLE_SETUPS, record.type) && record.researchCapture.manualEvents.some(e => e.type.startsWith('BOF_TO_PB_'))) fail('V6_RECORD_INVALID', path);
@@ -2091,6 +2179,7 @@ const { effectiveBofToPbEvent } = v6Modules["src/model.js"];
 const { activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, assertSymbol } = v6Modules["src/intraday-v6/queries.js"];
 const { assertV6State, SCHEMA_VERSION, safeTime, own, fail, singleRecordV5View } = v6Modules["src/intraday-v6/validation.js"];
 const { effectiveInitialStop, derivedManagementState, researchSetupClass } = v6Modules["src/model.js"];
+const { validateDecision } = v6Modules["src/intraday-v6/daily-bias.js"];
 // Current HTF choices extend the existing explicit-context gate; V3 inputs retain compatibility.
 const isSetupAllowed = (direction, structure3m, type) =>
   own(CREATABLE_SETUPS, type) && ['long', 'short'].includes(direction) && (own(HTF_KEY_LEVELS, structure3m) || own(HTF_STRUCTURES_V3, structure3m));
@@ -2169,12 +2258,18 @@ function changeDirection(state, symbol, direction, time = Date.now(), confirmed 
   });
 }
 
-function chooseSetup(state, symbol, type, time = Date.now()) {
+function chooseSetup(state, symbol, type, time = Date.now(), decision = null) {
   return transact(state, next => {
     if (!own(CREATABLE_SETUPS, type)) fail('V6_SETUP_INVALID', 'type');
     if (!safeTime(time)) fail('V6_TIME_INVALID', 'time');
-    const card = cardFor(next, symbol), direction = effectiveDirectionForSymbol(next, symbol);
-    if (!isSetupAllowed(direction, card.structure3m, type)) return { changed: false, reason: 'context' };
+    const card = cardFor(next, symbol);
+    if (decision) {
+      validateDecision(decision);
+      const locked = activeOpportunityForSymbol(next,symbol) || activeTradesForSymbol(next,symbol)[0];
+      if (locked && locked.direction !== decision.direction) return {changed:false,reason:'locked'};
+    }
+    const direction = decision?.direction ?? effectiveDirectionForSymbol(next, symbol);
+    if (!decision && !isSetupAllowed(direction, card.structure3m, type)) return { changed: false, reason: 'context' };
     const pending = activeOpportunityForSymbol(next, symbol);
     if (pending?.type === type) return { changed: false, reason: 'same' };
     if (pending) { preflightTime(pending, time); closeRecord(next, pending, 'canceled', time); }
@@ -2184,6 +2279,12 @@ function chooseSetup(state, symbol, type, time = Date.now()) {
       biasAtRegistration: card.bias, structure3mAtRegistration: card.structure3m, invalidReason: null, migrationReason: null,
       enteredAt: null, endedAt: null, reason: null, attention: 'wait', stageSince: time,
       stages: [{ state: 'wait', start: time, end: null }], researchCapture: { eventSequence: 0, manualEvents: [] }, exitCapture: null };
+    if (decision) {
+      card.direction = direction;
+      opportunity.dailyBiasAtRegistration = structuredClone(decision);
+      opportunity.biasAtRegistration = decision.plans[decision.scheme === 'both' ? 'conservative' : decision.scheme].bias;
+      opportunity.structure3mAtRegistration = 'unjudged';
+    }
     next.records.push(opportunity); return { changed: true, opportunity };
   });
 }
@@ -2198,10 +2299,16 @@ function setOpportunityStage(state, id, stage, time = Date.now()) {
   });
 }
 
-function markEntered(state, id, time = Date.now(), confirmed = false) {
+function markEntered(state, id, time = Date.now(), confirmed = false, decision = null) {
   return transact(state, next => {
     const record = recordFor(next, id); requirePending(record); preflightTime(record, time);
     if (confirmed !== true) return { changed: false, needsConfirmation: true };
+    if (record.dailyBiasAtRegistration && !decision) return {changed:false,reason:'permission'};
+    if (decision) {
+      validateDecision(decision);
+      if (decision.direction !== record.direction) return {changed:false,reason:'direction'};
+      record.dailyBiasAtEntry = structuredClone(decision);
+    }
     record.stages.at(-1).end = time; record.enteredAt = time; record.stageSince = time;
     record.stages.push({ state: 'position', start: time, end: null }); return { changed: true };
   });
@@ -2386,8 +2493,9 @@ const { isSetupAllowed, createWorkspace, changeBias, changeStructure, changeDire
 const { assertV6State, singleRecordV5View } = v6Modules["src/intraday-v6/validation.js"];
 const { activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, archivedRecords } = v6Modules["src/intraday-v6/queries.js"];
 const { migrateV5ToV6 } = v6Modules["src/intraday-v6/migration.js"];
+const { createBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission } = v6Modules["src/intraday-v6/daily-bias.js"];
 // Production facade keeps frozen M1 module scopes and the legacy migration scope separate.
-const intradayV6 = Object.freeze({ switchBofManagement, currentManagement, manualDecisionTimeline, archivedRecords, singleRecordV5View, entryExpectation, expectationHistory, currentHoldingExpectation, holdingExpectationHistory, expectationTimingLabel, manualDecisionReview, HOLDING_EXPECTATION_STATES, EXPECTATION_LIMIT, isSetupAllowed, createWorkspace, assertV6State, changeBias, changeStructure, changeDirection, chooseSetup, setOpportunityStage, markEntered, endOpportunity, markTradeExited, markAllTradesExited, deleteRecord, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb, recordEntryExpectation, correctEntryExpectation, updateHoldingExpectation, activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, migrateV5ToV6 });
+const intradayV6 = Object.freeze({ createBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission, switchBofManagement, currentManagement, manualDecisionTimeline, archivedRecords, singleRecordV5View, entryExpectation, expectationHistory, currentHoldingExpectation, holdingExpectationHistory, expectationTimingLabel, manualDecisionReview, HOLDING_EXPECTATION_STATES, EXPECTATION_LIMIT, isSetupAllowed, createWorkspace, assertV6State, changeBias, changeStructure, changeDirection, chooseSetup, setOpportunityStage, markEntered, endOpportunity, markTradeExited, markAllTradesExited, deleteRecord, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb, recordEntryExpectation, correctEntryExpectation, updateHoldingExpectation, activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, migrateV5ToV6 });
 
 return {intradayV6};
 })();
@@ -2449,7 +2557,7 @@ function exportMarkdown(state, scope = 'today', now = Date.now()) {
   for (const record of rows) {
     const direction = DIRECTIONS[record.direction] || (record.direction === 'long' ? '做多' : '做空');
     const structure = ({ ...HTF_STRUCTURES_V2, ...HTF_STRUCTURES_V3, ...HTF_KEY_LEVELS, unjudged: '未判断', bullish: '多头', range: '震荡', bearish: '空头' })[record.structure3mAtRegistration] || record.structure3mAtRegistration;
-    lines.push(`| ${fullTime(record.registeredAt)} | ${record.symbol} | ${direction} | ${setupLabel(record.type)} | ${cell(record.zone ?? '—')} | 偏见：${({ bullish: '偏多', neutral: '无偏见', bearish: '偏空' })[record.biasAtRegistration]}<br>市场结构：${structure} | ${captureRecordProgress(record)} | ${researchSummary(record)} |`);
+    lines.push(`| ${fullTime(record.registeredAt)} | ${record.symbol} | ${direction} | ${setupLabel(record.type)} | ${cell(record.zone ?? '—')} | 偏见：${intradayV6.dashboardBiases[record.biasAtRegistration]}<br>市场结构：${structure} | ${captureRecordProgress(record)} | ${researchSummary(record)} |`);
   }
   if (!rows.length) lines.push('', '本范围内尚无已登记且仍保留的记录。');
   for (const record of rows) {
@@ -2590,7 +2698,19 @@ function validateUnifiedV1(value, migratedAt) {
   return intraday;
 }
 
+function withBiasBoard(value, demo = false) {
+  if (value.schemaVersion === 3) return value;
+  validateUnified(value);
+  return {...value,schemaVersion:3,sections:{...value.sections,dailyBias:intradayV6.createBiasBoard(value.sections.intraday.state.cards,demo)}};
+}
 function validateUnified(value) {
+  if (value?.schemaVersion === 3) {
+    validateEnvelopeHeader(value,3);
+    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias'],'sections');
+    intradayV6.validateBiasBoard(value.sections.dailyBias);
+    const {dailyBias,...sections} = value.sections;
+    return validateUnified({...value,schemaVersion:2,sections});
+  }
   validateEnvelopeHeader(value, 2);
   exactKeys(value.sections, ['intraday', 'riskManager', 'chime'], 'sections');
   exactKeys(value.sections.intraday, ['app', 'schemaVersion', 'savedAt', 'state', 'timezone'], 'sections.intraday');
@@ -2598,6 +2718,9 @@ function validateUnified(value) {
 }
 
 function migrateUnified(value, { migratedAt = Date.now() } = {}) {
+  if (value?.schemaVersion === 3) {
+    validateUnified(value); return {state:copy(value),migrated:false,audits:[]};
+  }
   if (value?.schemaVersion === 2) {
     // Validate every domain before the existing guarded migration transaction can write.
     validateEnvelopeHeader(value, 2);
@@ -2659,7 +2782,7 @@ function commitLocalV1Upgrade(storage, priorRaw, state) {
   }
 }
 
-function migrateLocalUnifiedV1(storage, priorRaw, value, legacyRaw, migratedAt) {
+function migrateLocalUnifiedV1(storage, priorRaw, value, legacyRaw, migratedAt, preview) {
   const intradayMigration = validateUnifiedV1(value, migratedAt);
   let chime;
   try {
@@ -2669,11 +2792,11 @@ function migrateLocalUnifiedV1(storage, priorRaw, value, legacyRaw, migratedAt) 
     return { state: display, source: 'chime-recovery', error, raw: priorRaw, legacyRaw, migration: intradayMigration };
   }
   const candidate = makeUnifiedV1Upgrade(value, intradayMigration, chime);
-  const state = commitLocalV1Upgrade(storage, priorRaw, candidate);
+  const state = commitLocalV1Upgrade(storage, priorRaw, preview ? withBiasBoard(candidate) : candidate);
   return { state, source: 'canonical-migrated', migration: intradayMigration, raw: JSON.stringify(state), legacyRaw };
 }
 
-function continueLegacyChimeRecovery(storage, { expectedRaw, expectedLegacyRaw } = {}) {
+function continueLegacyChimeRecovery(storage, { expectedRaw, expectedLegacyRaw, preview = false } = {}) {
   if (!storage?.getItem || !storage?.setItem) throw Object.assign(new Error('本地存储不可用'), { code: 'STORAGE_UNAVAILABLE' });
   const priorRaw = storage.getItem(UNIFIED_KEY);
   if (priorRaw !== expectedRaw) throw Object.assign(new Error('确认忽略期间统一存档已被修改'), { code: 'REVISION_CONFLICT' });
@@ -2683,7 +2806,7 @@ function continueLegacyChimeRecovery(storage, { expectedRaw, expectedLegacyRaw }
   try { value = JSON.parse(priorRaw); } catch (cause) { throw Object.assign(new Error('统一存档已无法解析'), { code: 'RECOVERY_SOURCE_CHANGED', cause }); }
   const intradayMigration = validateUnifiedV1(value, Date.now());
   const candidate = makeUnifiedV1Upgrade(value, intradayMigration, defaultChime({ status: 'recovery-default', sourceVersion: null }));
-  const state = commitLocalV1Upgrade(storage, priorRaw, candidate);
+  const state = commitLocalV1Upgrade(storage, priorRaw, preview ? withBiasBoard(candidate) : candidate);
   return { state, migration: intradayMigration, raw: JSON.stringify(state), legacyRaw };
 }
 
@@ -2716,16 +2839,18 @@ function importSummary(kind, state, migration = { migrated: false }) {
   return kind === 'unified' ? `将替换状态卡（${cards} 张、${records} 条记录）、风险管理器（${accounts} 个账户）及外观偏好${migrated}。` : `将只替换风险管理器（${accounts} 个账户）；状态卡和外观保持不变。`;
 }
 
-function loadUnified(storage, { migratedAt = Date.now() } = {}) {
+function loadUnified(storage, { migratedAt = Date.now(), preview = false } = {}) {
   if (!storage?.getItem) return { state: makeUnified(), source: 'storage-unavailable' };
   let raw; try { raw = storage.getItem(UNIFIED_KEY); } catch (error) { return { state: makeUnified(), source: 'storage-unavailable', error }; }
   if (raw !== null) {
     try {
       const parsed = JSON.parse(raw);
-      if (parsed?.schemaVersion === 2) {
+      if ([2,3].includes(parsed?.schemaVersion)) {
         const result = migrateUnified(parsed, { migratedAt });
-        if (!result.migrated) return { state: result.state, source: 'canonical', raw };
-        const state = commitLocalV1Upgrade(storage, raw, result.state);
+        const addBoard = preview && parsed.schemaVersion !== 3;
+        if (!result.migrated && !addBoard) return { state: result.state, source: 'canonical', raw };
+        const state = commitLocalV1Upgrade(storage, raw, addBoard ? withBiasBoard(result.state) : result.state);
+        if (addBoard && !result.migrated) return {state,source:'canonical',raw:JSON.stringify(state),notice:'旧偏见已复制至两套方案，权限暂停，待人工复核。'};
         return { state, source: 'canonical-migrated', migration: result.migration, raw: JSON.stringify(state) };
       }
       if (parsed?.schemaVersion === 1) {
@@ -2733,7 +2858,7 @@ function loadUnified(storage, { migratedAt = Date.now() } = {}) {
         let legacyRaw;
         try { legacyRaw = storage.getItem(CHIME_LEGACY_KEY); }
         catch (error) { return { state: null, source: 'recovery-required', error, raw }; }
-        return migrateLocalUnifiedV1(storage, raw, parsed, legacyRaw, migratedAt);
+        return migrateLocalUnifiedV1(storage, raw, parsed, legacyRaw, migratedAt, preview);
       }
       throw Object.assign(new Error('不是受支持的统一备份'), { path: 'envelope' });
     }
@@ -2746,6 +2871,11 @@ function loadUnified(storage, { migratedAt = Date.now() } = {}) {
   catch (error) { return { state: null, source: 'recovery-required', error, raw: JSON.stringify({ riskRaw, preference }) }; }
 }
 
+function loadBiasPreview(storage, demo) {
+  const boot = loadUnified(storage,{preview:true});
+  if (!boot.state || boot.state.schemaVersion === 3) return boot;
+  return {...boot,state:withBiasBoard(boot.state,demo && boot.source === 'blank')};
+}
 function commitUnified(storage, state, { preImport = false, expectedRaw } = {}) {
   validateUnified(state); const next = copy(state); next.revision += 1; next.savedAt = Date.now(); const raw = JSON.stringify(next);
   if (!storage?.setItem || !storage?.getItem) throw Object.assign(new Error('本地存储不可用'), { code: 'STORAGE_UNAVAILABLE' });
@@ -2782,6 +2912,254 @@ function commitUnified(storage, state, { preImport = false, expectedRaw } = {}) 
 
 
 
+const biasDashboard = (() => {
+  const {dashboardBiases,schemeNames,permissions,samePermission,executionChoices} = intradayV6;
+  const escape = value => String(value).replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const titles = {bias:'日内偏见',permission:'当前交易权限',notes:'依据与复核'};
+  const label = (plan,key) => key === 'bias' ? dashboardBiases[plan.bias] : plan.permission === 'range_edges' ? '待重新设置' : (plan.temporary ? '暂时' : '') + permissions[plan.permission];
+  function chip(symbol,pair,key,scheme) {
+    const plan = pair[scheme === 'both' ? 'conservative' : scheme];
+    const caption = schemeNames[scheme] || '保守 · 激进一致';
+    const status = label(plan,key);
+    return `<button class="db-chip" type="button" data-action="plan-edit" data-symbol="${symbol}" data-field="${key}" data-scheme="${scheme}" data-tone="${plan[key]}" aria-label="${symbol} ${titles[key]} ${caption} ${status}"><span>${status}</span>${scheme === 'both' ? '<small>保守 · 激进一致</small>' : ''}</button>`;
+  }
+  function columns(symbol,pair,keys) {
+    const panels = Object.entries(schemeNames).map(([scheme,name]) => {
+      const states = keys.map(key => `<div class="db-field">${keys.length > 1 ? '<strong>'+titles[key]+'</strong>' : ''}${chip(symbol,pair,key,scheme)}</div>`).join('');
+      return `<section class="db-column" data-plan="${scheme}"><b>${name}方案</b>${states}</section>`;
+    });
+    return `<div class="db-columns">${panels.join('')}</div>`;
+  }
+  function states(symbol,pair) {
+    const merged = {bias:pair.conservative.bias === pair.aggressive.bias,permission:samePermission(pair)};
+    const keys = ['bias','permission'];
+    if (!merged.bias && !merged.permission) return columns(symbol,pair,keys);
+    return keys.map(key => `<section class="db-field"><strong>${titles[key]}</strong>${merged[key] ? chip(symbol,pair,key,'both') : columns(symbol,pair,[key])}</section>`).join('');
+  }
+  function card(symbol,pair) {
+    const notes = Object.entries(schemeNames).map(([scheme,name]) => {
+      const plan = pair[scheme];
+      return `<section class="db-note-plan" data-plan="${scheme}"><header><b>${name}方案</b><button type="button" data-note-edit="${scheme}" aria-label="编辑${name}记录">编辑</button></header><dl><dt>当前依据</dt><dd>${escape(plan.basis || '—')}</dd><dt>复核条件</dt><dd>${escape(plan.reviewCondition || '—')}</dd></dl></section>`;
+    }).join('');
+    return `<div class="db-board"><div class="db-states">${states(symbol,pair)}</div><button type="button" class="db-note-trigger" data-symbol="${symbol}" aria-haspopup="dialog" aria-expanded="false">依据与复核</button><template>${notes}</template></div>`;
+  }
+  function edit(symbol,pair,key,selected,save) {
+    const dialog = document.querySelector('#bias-dialog');
+    dialog.querySelector('h2').textContent = symbol + ' · ' + titles[key];
+    const body = dialog.querySelector('.db-body');
+    body.replaceChildren();
+    const forms = [];
+    const footer = dialog.querySelector('.dialog-actions');
+    footer.querySelector('button').textContent = '完成';
+    footer.onsubmit = event => {
+      event.preventDefault();
+      const updates = {};
+      for (const [scheme,form] of forms) {
+        const changes = Object.fromEntries(new FormData(form));
+        if (key === 'permission') changes.temporary = form.elements.temporary.checked;
+        if (Object.entries(changes).some(([key,value]) => pair[scheme][key] !== value)) updates[scheme] = changes;
+      }
+      if (!Object.keys(updates).length || save(updates)) dialog.close();
+    };
+    for (const [scheme,name] of Object.entries(schemeNames)) {
+      if (selected !== 'both' && selected !== scheme) continue;
+      const plan = pair[scheme], form = document.createElement('form');
+      form.innerHTML = `<fieldset><legend>${name}方案</legend></fieldset>`;
+      const group = form.querySelector('fieldset');
+      if (key === 'notes') {
+        for (const [prop,title] of [['basis','当前依据'],['reviewCondition','复核条件']]) {
+          const row = document.createElement('label'), area = document.createElement('textarea');
+          area.name = prop; area.value = plan[prop]; area.rows = 2;
+          row.append(title,area); group.append(row);
+        }
+      } else {
+        const options = key === 'bias' ? dashboardBiases : permissions;
+        for (const [value,title] of Object.entries(options)) {
+          if (value === 'range_edges') continue;
+          const row = document.createElement('label'), radio = document.createElement('input');
+          radio.type = 'radio'; radio.name = key; radio.value = value; radio.checked = (plan[key] === 'range_edges' ? 'unset' : plan[key]) === value;
+          row.append(radio,title); group.append(row);
+        }
+        if (key === 'permission') {
+          const row = document.createElement('label'), temp = document.createElement('input');
+          temp.name = 'temporary'; temp.type = 'checkbox'; temp.checked = plan.temporary;
+          row.append(temp,'暂时'); group.append(row);
+          const review = document.createElement('label'), area = document.createElement('textarea');
+          area.name = 'reviewCondition'; area.value = plan.reviewCondition; area.rows = 2;
+          const prompt = document.createTextNode('');
+          review.append(prompt,area); group.append(review);
+          const sync = () => {
+            temp.disabled = !['long_only','short_only'].includes(form.elements.permission.value);
+            if (temp.disabled) temp.checked = false;
+            row.hidden = temp.disabled;
+            const paused = form.elements.permission.value === 'paused';
+            review.hidden = !paused && !temp.checked;
+            prompt.textContent = paused ? '什么条件下可以恢复？' : '什么条件下撤销临时权限？';
+          };
+          group.addEventListener('change',sync); sync();
+        }
+      }
+      form.onsubmit = event => { event.preventDefault(); footer.requestSubmit(); };
+      forms.push([scheme,form]);
+      body.append(form);
+    }
+    dialog.showModal();
+  }
+  function selectDecision(pair,lock,choose,heading) {
+    const choices = executionChoices(pair,lock);
+    const consensus = samePermission(pair) && pair.aggressive.bias === pair.conservative.bias;
+    if (consensus && choices.length === 1) return choose(choices[0]);
+    const dialog = document.querySelector('#bias-dialog');
+    const footer = dialog.querySelector('.dialog-actions');
+    footer.onsubmit = null;
+    footer.querySelector('button').textContent = '关闭';
+    dialog.querySelector('h2').textContent = heading;
+    const body = dialog.querySelector('.db-body');
+    body.replaceChildren();
+    for (const item of choices) {
+      const plan = pair[item.scheme === 'both' ? 'conservative' : item.scheme];
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = (schemeNames[item.scheme] || '保守 · 激进一致') + ' · ' + label(plan,'permission') + ' · ' + (item.direction === 'long' ? '做多' : '做空');
+      button.onclick = () => {dialog.close(); choose(item);};
+      body.append(button);
+    }
+    if (!choices.length) body.textContent = '当前权限未放行此方向。';
+    dialog.showModal();
+  }
+  return {card,edit,selectDecision};
+})();
+
+
+function attachBiasNotes(cards, getPlan) {
+  let panel, symbol, session, pinned, timer;
+  const trigger = () => cards.querySelector(`.db-note-trigger[data-symbol="${symbol}"]`);
+  function close() {
+    clearTimeout(timer);
+    if (!panel) return;
+    trigger()?.setAttribute('aria-expanded','false');
+    panel.remove();
+    panel = null;
+  }
+  function leave() {
+    clearTimeout(timer);
+    if (!pinned) timer = setTimeout(close,320);
+  }
+  function position(makeRoom = false) {
+    if (!panel) return;
+    const button = trigger();
+    if (!button || !button.getClientRects().length) return close();
+    button.setAttribute('aria-expanded','true');
+    const area = button.previousElementSibling.getBoundingClientRect();
+    const anchor = button.getBoundingClientRect();
+    const view = window.visualViewport;
+    const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
+    const width = view?.width || document.documentElement.clientWidth;
+    const height = view?.height || window.innerHeight;
+    const right = left + width, bottom = top + height, gap = 8;
+    const w = Math.min(294,width - gap*2);
+    panel.style.width = w+'px';
+    const spaceRight = right-area.right-gap*2, spaceLeft = area.left-left-gap*2;
+    const side = Math.max(spaceRight,spaceLeft) >= w;
+    if (!side && makeRoom) {
+      const needed = Math.min(244,height*.45) - (area.top-top-gap*2);
+      if (needed > 0 && window.scrollY > 0) {
+        window.scrollBy({top:-Math.ceil(needed),behavior:'instant'});
+        return position();
+      }
+    }
+    panel.style.maxHeight = Math.max(0,side ? height-gap*2 : Math.min(height-gap*2,area.top-top-gap*2))+'px';
+    const h = panel.getBoundingClientRect().height;
+    panel.style.left = (side ? (spaceRight >= w ? area.right+gap : area.left-gap-w) : Math.max(left+gap,Math.min(anchor.left,right-gap-w)))+'px';
+    panel.style.top = (side ? Math.max(top+gap,Math.min(anchor.top-h/2,bottom-gap-h)) : Math.min(bottom-gap-h,area.top-gap-h))+'px';
+  }
+  function open(button,lock) {
+    clearTimeout(timer);
+    if (panel && symbol === button.dataset.symbol) { pinned ||= lock; return; }
+    if (panel && pinned && !lock) return;
+    close();
+    symbol = button.dataset.symbol;
+    session = getPlan(symbol);
+    pinned = lock;
+    panel = document.createElement('section');
+    panel.className = 'db-note-popup';
+    panel.setAttribute('role','dialog');
+    panel.setAttribute('aria-label',symbol+' · 依据与复核');
+    panel.innerHTML = '<header><strong></strong><button type="button" aria-label="关闭">×</button></header>';
+    panel.querySelector('strong').textContent = symbol+' · 依据与复核';
+    panel.querySelector('button').onclick = dismiss;
+    panel.append(button.nextElementSibling.content.cloneNode(true));
+    panel.addEventListener('pointerenter',()=>clearTimeout(timer));
+    panel.addEventListener('pointerleave',leave);
+    panel.addEventListener('focusin',()=>{pinned=true; clearTimeout(timer);});
+    panel.addEventListener('click',event=>{
+      const edit = event.target.closest('[data-note-edit]');
+      if (!edit) return;
+      pinned = true;
+      const scheme = edit.dataset.noteEdit;
+      const section = edit.closest('section');
+      const form = document.createElement('form');
+      form.innerHTML = '<label>当前依据<textarea name="basis" rows="2"></textarea></label><label>复核条件<textarea name="reviewCondition" rows="2"></textarea></label>';
+      for (const field of form.elements) field.value = session.pair[scheme][field.name];
+      section.querySelector('dl').replaceWith(form);
+      edit.hidden = true;
+      if (!panel.querySelector('[data-note-save]')) {
+        const done = document.createElement('button');
+        done.type = 'button'; done.dataset.noteSave = ''; done.textContent = '完成';
+        panel.append(done);
+        done.onclick = () => {
+          const updates = {};
+          for (const draft of panel.querySelectorAll('form')) {
+            const key = draft.closest('[data-plan]').dataset.plan;
+            const values = Object.fromEntries(new FormData(draft));
+            if (Object.keys(values).some(k=>values[k] !== session.pair[key][k])) updates[key] = values;
+          }
+          if (!Object.keys(updates).length || session.save(updates)) dismiss();
+          else done.textContent = '保存失败，请检查存档';
+        };
+      }
+      position(true);
+      form.elements.basis.focus({preventScroll:true});
+    });
+    document.body.append(panel);
+    position(true);
+  }
+  function dismiss() {
+    close();
+    trigger()?.focus({preventScroll:true});
+  }
+  cards.addEventListener('pointerover',event=>{
+    const button = event.target.closest('.db-note-trigger');
+    if (button && event.pointerType === 'mouse') {
+      clearTimeout(timer);
+      timer = setTimeout(()=>{ if (button.isConnected && button.matches(':hover')) open(button,false); },220);
+    }
+  });
+  cards.addEventListener('pointerout',event=>{
+    if (event.target.closest('.db-note-trigger')) leave();
+  });
+  cards.addEventListener('click',event=>{
+    const button = event.target.closest('.db-note-trigger');
+    if (button) {
+      if (panel && symbol !== button.dataset.symbol && panel.querySelector('form')) return;
+      open(button,true);
+      panel?.querySelector('button')?.focus({preventScroll:true});
+    }
+  });
+  window.addEventListener('pointerdown',event=>{
+    if (panel && !panel.contains(event.target) && !event.target.closest('.db-note-trigger') && !panel.querySelector('form')) close();
+  });
+  window.addEventListener('keydown',event=>{if (panel && event.key === 'Escape') dismiss();});
+  const reposition = () => position();
+  window.addEventListener('scroll',reposition);
+  window.addEventListener('resize',()=>position(true));
+  window.visualViewport?.addEventListener('resize',()=>position(true));
+  window.visualViewport?.addEventListener('scroll',reposition);
+  return {close};
+}
+
+
+
 const CARD_DIRECTION_LABELS = Object.freeze({
   long: '只做多',
   short: '只做空',
@@ -2811,7 +3189,7 @@ const captureUi = (() => {
   function renderTrade(record, editors) {
     return `<section class="trade-row task state-position" id="${domId(record.id)}" data-record-id="${escape(record.id)}"><div class="trade-heading"><strong class="state-title" tabindex="-1">${setupLabel(record.type)}</strong><span>${DIRECTIONS[record.direction]} · 持仓中</span></div><div class="trade-layout"><div class="trade-main"><p class="trade-time">HTML 入场：${timeText(record.enteredAt)}</p>${renderStop(record,editors)}${renderExpectationSummary(record)}${action(record.symbol,'trade-exit','该笔已退出',record.id,null,'trade-exit')}</div><aside class="trade-reference">${renderHoldingReference(record,'position')}</aside></div></section>`;
   }
-  function renderCard(state, symbol, { collapsed = true, stopEditors = new Map() } = {}) {
+  function renderCard(state, symbol, { collapsed = true, stopEditors = new Map(), plans = null } = {}) {
     const card = state.cards[symbol], trades = intradayV6.activeTradesForSymbol(state,symbol), opportunity = intradayV6.activeOpportunityForSymbol(state,symbol), direction = intradayV6.effectiveDirectionForSymbol(state,symbol);
     const locked = trades.length > 0 || opportunity !== null;
     const structure = card.structure3m;
@@ -2821,14 +3199,14 @@ const captureUi = (() => {
       const previousLabel = HTF_STRUCTURES_V3[structure] || HTF_STRUCTURES_V2[structure] || VISIBLE_STRUCTURES_3M[structure];
       structureNote = `<p class="migration-note structure-legacy-note">${previousLabel ? `旧分类：${escape(previousLabel)}；可重新选择 HTF关键位（不影响已有交易）` : '旧分类已停用，可重新选择 HTF关键位。'}</p>`;
     }
-    const background = `<div class="card-controls"><section class="classifier bias-field"><span class="field-label context-heading"><strong class="context-title">日内偏见</strong><span class="context-note">TPO 确认价格拒绝和接受（尾部&amp;单打印&amp;弱端点）</span></span><div class="segment" role="group" aria-label="${symbol} 日内偏见">${Object.entries(BIASES).map(([k,v]) => option(symbol,'bias',k,v,k===card.bias)).join('')}</div></section><section class="classifier structure-field"><span class="field-label context-heading"><strong class="context-title">HTF关键位</strong><span class="context-note">趋势 FVG/震荡 OB 波段极值点</span></span><div class="segment structure-segment" role="group" aria-label="${symbol} HTF关键位">${structureOptions}</div>${structureNote}</section><section class="direction-field"><span class="field-label">交易方向</span>${locked ? `<div class="readonly" data-tone="${tone(direction)}">${DIRECTIONS[direction]} · ${trades.length ? '跟随当前持仓' : '当前机会锁定'}</div>` : `<div class="segment" role="group" aria-label="${symbol} 交易方向">${Object.entries(CARD_DIRECTION_LABELS).map(([k,v]) => option(symbol,'direction',k,v,k===card.direction,!isDirectionAllowed(card.bias,k))).join('')}</div>`}</section></div>`;
+    const background = plans ? biasDashboard.card(symbol,plans) : `<div class="card-controls"><section class="classifier bias-field"><span class="field-label context-heading"><strong class="context-title">日内偏见</strong><span class="context-note">TPO 确认价格拒绝和接受（尾部&amp;单打印&amp;弱端点）</span></span><div class="segment" role="group" aria-label="${symbol} 日内偏见">${Object.entries(BIASES).map(([k,v]) => option(symbol,'bias',k,v,k===card.bias)).join('')}</div></section><section class="classifier structure-field"><span class="field-label context-heading"><strong class="context-title">HTF关键位</strong><span class="context-note">趋势 FVG/震荡 OB 波段极值点</span></span><div class="segment structure-segment" role="group" aria-label="${symbol} HTF关键位">${structureOptions}</div>${structureNote}</section><section class="direction-field"><span class="field-label">交易方向</span>${locked ? `<div class="readonly" data-tone="${tone(direction)}">${DIRECTIONS[direction]} · ${trades.length ? '跟随当前持仓' : '当前机会锁定'}</div>` : `<div class="segment" role="group" aria-label="${symbol} 交易方向">${Object.entries(CARD_DIRECTION_LABELS).map(([k,v]) => option(symbol,'direction',k,v,k===card.direction,!isDirectionAllowed(card.bias,k))).join('')}</div>`}</section></div>`;
     const toggleLabel = `${collapsed ? '展开' : '收起'}持仓与新交易机会`;
     const toggle = `<button class="card-toggle" data-action="toggle-collapse" data-symbol="${symbol}" type="button" aria-expanded="${!collapsed}" aria-label="${toggleLabel}（${symbol}）">${toggleLabel}<span class="card-chevron" aria-hidden="true"></span></button>`;
     const holdings = `<section class="active-trades" aria-label="${symbol} 当前持仓"${collapsed ? ' hidden' : ''}><div class="capture-section-heading"><h3>当前持仓 · ${trades.length} 笔</h3>${trades.length ? action(symbol,'flatten','全部已平仓',null,null,'flatten') : ''}</div>${trades.length ? trades.map(record => renderTrade(record,stopEditors)).join('') : '<p class="holdings-empty">暂无持仓</p>'}</section>`;
     const status = opportunity?.attention ?? 'none';
-    const setups = `<div class="segment setup-segment" role="group" aria-label="${symbol} 新交易机会">${Object.keys(CREATABLE_SETUPS).map(k => option(symbol,'setup',k,setupLabel(k),opportunity?.type===k,!intradayV6.isSetupAllowed(direction,card.structure3m,k))).join('')}</div>`;
+    const setups = `<div class="segment setup-segment" role="group" aria-label="${symbol} 新交易机会">${Object.keys(CREATABLE_SETUPS).map(k => option(symbol,'setup',k,setupLabel(k),opportunity?.type===k,plans ? intradayV6.executionChoices(plans,locked ? direction : null).length === 0 : !intradayV6.isSetupAllowed(direction,card.structure3m,k))).join('')}</div>`;
     const entrySignal = '<div class="entry-signal readonly" aria-label="入场信号"><span class="entry-signal-label">入场信号</span><span class="entry-signal-lines"><span>均线一侧·BB收窄·气泡攻击&amp;吸收·流动性·信号K</span><span>原方向拒绝+新方向位移（COC）+价格接受（震荡）</span></span></div>';
-    const pending = opportunity ? `<section class="pending-task task state-${status}" id="${domId(opportunity.id)}" data-record-id="${escape(opportunity.id)}"><div class="pending-heading"><strong class="state-title" tabindex="-1">${STAGES[status]}</strong><span>${setupLabel(opportunity.type)}</span></div>${renderHoldingReference(opportunity,status)}<div class="stage-row" role="group" aria-label="${symbol} 注意力阶段">${['wait','signal'].map(stage => `<button class="stage${stage===status ? ' selected' : ''}" data-action="stage" data-symbol="${symbol}" data-opportunity-id="${escape(opportunity.id)}" data-value="${stage}" type="button" aria-pressed="${stage===status}">${STAGES[stage]}</button>`).join('')}</div>${entrySignal}${renderExpectationSummary(opportunity)}${action(symbol,'entry',`${symbol} 已入场`,opportunity.id,null,'entry' + (status==='signal' ? ' hot' : ''))}<div class="lifecycle">${action(symbol,'end','机会失效',opportunity.id,'invalid','ending')}${action(symbol,'end','放弃机会',opportunity.id,'canceled','ending')}</div></section>` : '<p class="opportunity-empty">选择 Setup 即登记新机会</p>';
+    const pending = opportunity ? `<section class="pending-task task state-${status}" id="${domId(opportunity.id)}" data-record-id="${escape(opportunity.id)}"><div class="pending-heading"><strong class="state-title" tabindex="-1">${STAGES[status]}</strong><span>${setupLabel(opportunity.type)}${plans ? ' · ' + DIRECTIONS[opportunity.direction] : ''}</span></div>${renderHoldingReference(opportunity,status)}<div class="stage-row" role="group" aria-label="${symbol} 注意力阶段">${['wait','signal'].map(stage => `<button class="stage${stage===status ? ' selected' : ''}" data-action="stage" data-symbol="${symbol}" data-opportunity-id="${escape(opportunity.id)}" data-value="${stage}" type="button" aria-pressed="${stage===status}">${STAGES[stage]}</button>`).join('')}</div>${entrySignal}${renderExpectationSummary(opportunity)}${action(symbol,'entry',`${symbol} 已入场`,opportunity.id,null,'entry' + (status==='signal' ? ' hot' : ''))}<div class="lifecycle">${action(symbol,'end','机会失效',opportunity.id,'invalid','ending')}${action(symbol,'end','放弃机会',opportunity.id,'canceled','ending')}</div></section>` : '<p class="opportunity-empty">选择 Setup 即登记新机会</p>';
     return `<article class="card capture-card state-${trades.length ? 'position' : status}${collapsed ? ' is-collapsed' : ''}" data-symbol="${symbol}"><header class="card-head"><h2 class="symbol">${symbol}</h2><div class="card-head-actions">${action(symbol,'hide-card','隐藏',null,null,'card-hide')}<span class="tf">3M</span></div></header>${background}${toggle}${holdings}<section class="new-opportunity"${collapsed ? ' hidden' : ''}><h3 tabindex="-1">新交易机会</h3>${setups}${pending}</section></article>`;
   }
   return Object.freeze({ renderCard, domId });
@@ -3021,7 +3399,13 @@ function initExpectationPanel({ host, getRecord, save, storage, isLocked, viewpo
 function renderHistoryArchive(state, query = '') {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const records = intradayV6.archivedRecords(state, query);
-  return records.map(record => `<tr><td data-label="登记时间 / ID">${esc(fullTime(record.registeredAt))}<small>${esc(record.id)}</small></td><td data-label="品种 / 方向">${esc(record.symbol)} · ${esc(DIRECTIONS[record.direction])}</td><td data-label="原始 Setup / 人工管理">${esc(SETUP_LABELS[record.type])}${intradayV6.currentManagement(record) ? `<small>人工管理：${esc(intradayV6.currentManagement(record))}</small>` : ''}</td><td data-label="结束事实">${captureRecordProgress(record)}<small>${esc(fullTime(record.endedAt))}</small></td><td data-label="查看"><button type="button" data-expectation-history="${esc(record.id)}">预期与完整历史</button></td></tr>`).join('');
+  const decisionText = (title,decision) => {
+    if (!decision) return '';
+    const plan = decision.plans[decision.scheme === 'both' ? 'conservative' : decision.scheme];
+    const name = intradayV6.schemeNames[decision.scheme] || '保守 · 激进一致';
+    return `<small>${title}：${name} · ${intradayV6.dashboardBiases[plan.bias]} · ${plan.temporary ? '临时' : ''}${intradayV6.permissions[plan.permission]}</small>`;
+  };
+  return records.map(record => `<tr><td data-label="登记时间 / ID">${esc(fullTime(record.registeredAt))}<small>${esc(record.id)}</small></td><td data-label="品种 / 方向">${esc(record.symbol)} · ${esc(DIRECTIONS[record.direction])}${decisionText('登记',record.dailyBiasAtRegistration)}${decisionText('入场',record.dailyBiasAtEntry)}</td><td data-label="原始 Setup / 人工管理">${esc(SETUP_LABELS[record.type])}${intradayV6.currentManagement(record) ? `<small>人工管理：${esc(intradayV6.currentManagement(record))}</small>` : ''}</td><td data-label="结束事实">${captureRecordProgress(record)}<small>${esc(fullTime(record.endedAt))}</small></td><td data-label="查看"><button type="button" data-expectation-history="${esc(record.id)}">预期与完整历史</button></td></tr>`).join('');
 }
 
 // Full backup restores remain explicit replacement, but may not erase an existing
@@ -4199,7 +4583,7 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
 
 
 const __exitResearchModules = (() => {
-const erModuleRegistry = {'src/intraday-v6/index.js': {intradayV6}, 'src/model.js': {ORDER, SCHEMA_VERSION, V4_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, BIASES, STRUCTURES_3M, VISIBLE_STRUCTURES_3M, HTF_STRUCTURES_V2, HTF_STRUCTURES_V3, HTF_KEY_LEVELS, DIRECTIONS, SETUPS, HISTORICAL_V6_SETUPS, CREATABLE_SETUPS, LEGACY_SETUPS, SETUP_LABELS, STAGES, RESULTS, ATTENTION, copy, stateOf, hasRecord, setupLabel, isDirectionAllowed, isSetupAllowed, holdingConflictWarning, recordSnapshot, createWorkspace, changeBias, changeDirection, changeStructure, chooseSetup, setStage, markEntered, endOpportunity, markExited, deleteRecord, recordProgress, instruction, assertState, assertV4State, assertLegacyState, migrateV3Workspace, migrateV4Workspace, migrateWorkspace, researchSetupClass, effectiveInitialStop, effectiveBofToPbEvent, derivedManagementState, formatStopPrice, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb}};
+const erModuleRegistry = {'src/intraday-v6/index.js': {intradayV6}, 'src/model.js': {ORDER, SCHEMA_VERSION, V4_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, BIASES, STRUCTURES_3M, VISIBLE_STRUCTURES_3M, HTF_STRUCTURES_V2, HTF_STRUCTURES_V3, HTF_KEY_LEVELS, DIRECTIONS, SETUPS, HISTORICAL_V6_SETUPS, CREATABLE_SETUPS, LEGACY_SETUPS, SETUP_LABELS, STAGES, RESULTS, ATTENTION, copy, stateOf, hasRecord, setupLabel, isDirectionAllowed, isSetupAllowed, holdingConflictWarning, recordSnapshot, createWorkspace, changeBias, changeDirection, changeStructure, chooseSetup, setStage, markEntered, endOpportunity, markExited, deleteRecord, recordProgress, instruction, assertState, assertV4State, markBiasRecordView, assertLegacyState, migrateV3Workspace, migrateV4Workspace, migrateWorkspace, researchSetupClass, effectiveInitialStop, effectiveBofToPbEvent, derivedManagementState, formatStopPrice, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb}};
 erModuleRegistry["src/exit-research/ui/capture-adapter.js"] = (() => {
 const { assertState: assertV5CaptureState } = erModuleRegistry["src/model.js"];
 const { intradayV6 } = erModuleRegistry["src/intraday-v6/index.js"];
@@ -6227,9 +6611,10 @@ function persist() {
   }
   saveError = 'StorageUnavailable'; storageStatus(); return false;
 }
+const localBiasDemo = ['127.0.0.1','localhost','[::1]'].includes(globalThis.location?.hostname);
 function load() {
   try {
-    const boot = loadUnified(storage);
+    const boot = loadBiasPreview(storage,localBiasDemo);
     if (boot.source === 'recovery-required') { corruption = true; migrationBlockReason = captureMigrationMessage(boot.error); saveError = 'RecoveryRequired'; lastRaw = boot.raw || ''; return; }
     unified = boot.state;
     state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.sections.intraday.savedAt; restoredNotice = boot.notice || '';
@@ -6268,7 +6653,11 @@ function submitInitialStop(form) {
   stopEditors.delete(id);
   if (result.changed) mutate(`${opportunity.symbol} Initial Stop 已记录`, opportunity.symbol, id); else renderAll();
 }
-function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors }); }
+const notesPopup = attachBiasNotes(cardsEl, symbol => {
+  const original = lastRaw;
+  return {pair: unified.sections.dailyBias.cards[symbol], save: updates => savePlanUpdates(symbol,original,updates)};
+});
+function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
 function renderCommodityDashboard() {
   const hiddenSymbols = commodityPreferences.hiddenSymbols;
   const expanded = hiddenSymbols.length > 0 && commodityPreferences.managerExpanded;
@@ -6314,8 +6703,8 @@ function finishConfirmation(confirmed) {
   if (action.kind === 'ignore-legacy-chime') {
     if (!legacyChimeRecovery) return;
     try {
-      const result = continueLegacyChimeRecovery(storage, { expectedRaw: recoveryCanonicalRaw, expectedLegacyRaw: recoveryLegacyRaw });
-      unified = result.state; state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.savedAt; lastRaw = result.raw;
+      const result = continueLegacyChimeRecovery(storage, { expectedRaw: recoveryCanonicalRaw, expectedLegacyRaw: recoveryLegacyRaw, preview:true });
+      unified = result.state; state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.savedAt; lastRaw = JSON.stringify(unified);
       legacyChimeRecovery = false; recoveryCanonicalRaw = null; recoveryLegacyRaw = null; saveError = ''; restoredNotice = '已按明确确认忽略无法识别的旧报时设置；原旧键保持不变，当前使用默认报时设置。';
       appearanceView?.render(unified.preferences.appearance); dashboardView?.render(); fullRiskView?.render(); chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); renderAll(); announce('旧报时设置已忽略；统一存档已安全升级，原始旧键保持不变');
     } catch (error) { reportDiagnostic(error, { phase: 'chime_legacy_recovery' }); saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('旧报时设置未忽略；原始数据保持不变，请重新检查存档'); }
@@ -6325,15 +6714,34 @@ function finishConfirmation(confirmed) {
   if (action.kind !== 'restore' && storage?.getItem && storage.getItem(UNIFIED_KEY) !== action.storageRaw) { externalConflict = true; storageStatus(); announce('存档已被其他页面修改；请刷新后重新确认'); return; }
   if (action.revision !== state.revision) { reportDiagnostic(Object.assign(new Error('确认操作版本已过期'), { code: 'REVISION_CONFLICT' }), { phase: 'confirmation', relevantSymbol: action.symbol || null }); announce('任务已变化，本次确认未应用'); return; }
   if (action.kind === 'restore') { try { if (writeLocked()) return; assertArchiveRetention(state,action.unified.sections.intraday.state); const saved = saveUnified(action.unified, { preImport: true, expectedRaw: action.storageRaw }, 'unified_import_commit'); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); appearanceView?.render(unified.preferences.appearance); restoredNotice = `已恢复${action.importKind === 'unified' ? '完整备份' : '风险管理器备份'}。${action.migrated ? '其中日内数据已迁移为 V6。' : ''}仍须对照交易平台核对当前任务与持仓。`; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('备份已恢复；旧记录未合并，不发送任何订单'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('导入前快照或统一存档写入失败；当前内存未改变'); } return; }
-  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = makeUnified(fresh); assertArchiveRetention(state,candidate.sections.intraday.state); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
+  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = withBiasBoard(makeUnified(fresh)); assertArchiveRetention(state,candidate.sections.intraday.state); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
+  if (action.kind === 'reset-bias-demo') {
+    if (!localBiasDemo) return;
+    const candidate = copy(unified);
+    candidate.sections.dailyBias = intradayV6.createBiasBoard(intradayV6.createWorkspace().cards,true);
+    unified = saveUnified(candidate); lastRaw = JSON.stringify(unified); saveError = '';
+    renderAll(); announce('三张卡的演示方案已恢复'); return;
+  }
   if (!state.cards[action.symbol]) return;
-  if (action.kind === 'entry') { if (intradayV6.markEntered(state, action.opportunityId, now(), true).changed) mutate(`${action.symbol} 已确认入场`, action.symbol, action.opportunityId); }
+  if (action.kind === 'entry') { if (intradayV6.markEntered(state, action.opportunityId, now(), true, action.decision).changed) mutate(`${action.symbol} 已确认入场`, action.symbol, action.opportunityId); }
   if (action.kind === 'trade-exit') { if (intradayV6.markTradeExited(state, action.opportunityId, action.exitKind, now(), true).changed) mutate(`${action.symbol} 该笔已退出；保留方向`, action.symbol, action.opportunityId); }
   if (action.kind === 'flatten') {
     const ids = intradayV6.activeTradesForSymbol(state, action.symbol).map(record => record.id);
     if (JSON.stringify(ids) !== JSON.stringify(action.targetIds)) { announce('持仓集合已变化，请重新确认'); return; }
     if (intradayV6.markAllTradesExited(state, action.symbol, now(), true).changed) mutate(`${action.symbol} 已确认全部平仓；保留方向，新机会保持不变`, action.symbol);
   }
+}
+function savePlanUpdates(symbol,originalRaw,updates) {
+  if (writeLocked() || corruption || originalRaw !== lastRaw || !captureDataCurrent()) { announce('存档已变化，请关闭后重新编辑。'); return false; }
+  const candidate = copy(unified);
+  const updatedAt = now();
+  for (const [scheme,changes] of Object.entries(updates)) {
+    Object.assign(candidate.sections.dailyBias.cards[symbol][scheme],changes,{updatedAt});
+  }
+  try {
+    unified = saveUnified(candidate);
+    lastRaw = JSON.stringify(unified); saveError = ''; renderAll(); announce(symbol + ' 已保存'); return true;
+  } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); return false; }
 }
 function handleAction(button) {
   const { action, symbol, value, opportunityId } = button.dataset; if (!ORDER.includes(symbol)) return;
@@ -6362,12 +6770,28 @@ function handleAction(button) {
   }
   if (action === 'bof-to-pb') { if (intradayV6.recordBofToPb(state,record.id,now()).changed) mutate(`${symbol} 该笔当前管理：PB`,symbol,record.id); return; }
   if (action === 'bof-revert') { if (intradayV6.revertBofToPb(state,record.id,now()).changed) mutate(`${symbol} 该笔当前管理：BOF`,symbol,record.id); return; }
-  if (action === 'bias') { if (intradayV6.changeBias(state,symbol,value).changed) mutate(`${symbol} 日内偏见：${BIASES[value]}`,symbol); return; }
-  if (action === 'structure') { if (intradayV6.changeStructure(state,symbol,value).changed) mutate(`${symbol} HTF关键位：${HTF_KEY_LEVELS[value] || HTF_STRUCTURES_V3[value] || HTF_STRUCTURES_V2[value] || STRUCTURES_3M[value]}`,symbol); return; }
-  if (action === 'direction') { if (intradayV6.changeDirection(state,symbol,value,now()).changed) mutate(`${symbol} 交易方向：${CARD_DIRECTION_LABELS[value]}`,symbol); return; }
-  if (action === 'setup') { if (intradayV6.chooseSetup(state,symbol,value,now()).changed) mutate(`${symbol} 新机会已登记`,symbol); return; }
+  const pair = unified.sections.dailyBias.cards[symbol];
+  const originalRaw = lastRaw;
+  const editable = () => !writeLocked() && !corruption && originalRaw === lastRaw && captureDataCurrent();
+  if (action === 'plan-edit') {
+    biasDashboard.edit(symbol,pair,button.dataset.field,button.dataset.scheme,updates => savePlanUpdates(symbol,originalRaw,updates));
+    return;
+  }
+  if (action === 'setup' || action === 'entry') {
+    const locked = intradayV6.activeOpportunityForSymbol(state,symbol) || intradayV6.activeTradesForSymbol(state,symbol)[0];
+    biasDashboard.selectDecision(pair,locked?.direction,item => {
+      if (!editable()) return;
+      const decision = intradayV6.decisionSnapshot(pair,item.scheme,item.direction);
+      if (action === 'setup') {
+        if (intradayV6.chooseSetup(state,symbol,value,now(),decision).changed) mutate(symbol + ' 新机会已登记',symbol);
+      } else if (record.enteredAt === null && record.endedAt === null) {
+        openConfirmation({kind:'entry',symbol,opportunityId:record.id,decision},'确认 ' + symbol + ' 已实际入场？',
+          SETUP_LABELS[record.type] + ' · ' + DIRECTIONS[record.direction] + ' · ' + (intradayV6.schemeNames[item.scheme] || '保守 · 激进一致'),'确认已入场');
+      }
+    }, symbol + ' · ' + (action === 'entry' ? '入场依据' : '本次机会'));
+    return;
+  }
   if (action === 'stage') { if (intradayV6.setOpportunityStage(state,record.id,value,now()).changed) mutate(`${symbol} 新机会已切换到${STAGES[value]}`,symbol,record.id); return; }
-  if (action === 'entry') { if (record.enteredAt === null && record.endedAt === null) openConfirmation({ kind:'entry',symbol,opportunityId:record.id },`确认 ${symbol} 已实际入场？`,`${SETUP_LABELS[record.type]} · ${DIRECTIONS[record.direction]}。仅记录 HTML 人工确认，不发送订单。`,'确认已入场'); return; }
   if (action === 'trade-exit') { if (record.enteredAt !== null && record.endedAt === null) openConfirmation({ kind:'trade-exit',symbol,opportunityId:record.id },'确认这笔交易已经实际结束？',`${symbol} · ${SETUP_LABELS[record.type]}。只结束这一笔；HTML 时间仅为人工确认时间。`,'确认该笔已退出'); return; }
   if (action === 'flatten') { const targetIds = intradayV6.activeTradesForSymbol(state,symbol).map(r=>r.id); if (targetIds.length) openConfirmation({ kind:'flatten',symbol,targetIds },`确认当前 ${symbol} 的全部持仓交易都已经实际结束？`,`将结束 ${targetIds.length} 笔持仓；尚未入场的新机会保持不变。`,'确认全部已平仓','请核对真实交易平台，避免误关其他独立交易。'); return; }
   if (action === 'end') { if (intradayV6.endOpportunity(state,record.id,value,now()).changed) mutate(`${symbol} 新机会已结束`,symbol,record.id); }
@@ -6435,13 +6859,20 @@ document.querySelector('#dialog-cancel').addEventListener('click', () => finishC
 document.querySelector('#data-tools').addEventListener('click', () => { document.querySelector('#data-feedback').textContent = ''; dataDialog.showModal(); }); document.querySelector('#data-close').addEventListener('click', () => dataDialog.close());
 document.querySelector('#export-today').addEventListener('click', () => { download(exportMarkdown(state, 'today'), `日内机会_${dateKey(now())}.md`, 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
 document.querySelector('#export-all').addEventListener('click', () => { download(exportMarkdown(state, 'all'), '日内机会_全部.md', 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
+document.querySelector('#bias-preview-label').hidden = !localBiasDemo;
+document.querySelector('#reset-bias-demo').hidden = !localBiasDemo;
+document.querySelector('#reset-bias-demo').addEventListener('click', () => {
+  if (writeLocked() || corruption || !captureDataCurrent()) return;
+  dataDialog.close();
+  openConfirmation({kind:'reset-bias-demo'},'恢复三张卡的演示方案？','将替换两套偏见、权限、依据及复核文字。当前机会、持仓和历史仍然保留。','恢复演示方案');
+});
 document.querySelector('#export-json').addEventListener('click', () => { const payload = unified ? copy(unified) : makeEnvelope(state); download(JSON.stringify(payload, null, 2), `交易控制中心_完整备份_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成完整备份下载（状态卡、风险管理器与外观）。'; });
 document.querySelector('#export-risk-json').addEventListener('click', () => { download(JSON.stringify(unified?.sections.riskManager || { schemaVersion: 2, selectedAccountId: null, accounts: [] }, null, 2), `Trading_Risk_Manager_备份_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成风险管理器分项 JSON。'; });
 document.querySelector('#export-raw').addEventListener('click', () => { download(lastRaw || '', `日内状态卡_原始存档_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已导出未经解析的原始存档；原数据未修改。'; });
 document.querySelector('#export-chime-raw').addEventListener('click', () => { download(recoveryLegacyRaw ?? '', `自然周期报时_原始旧设置_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已导出未经解析的原始旧报时设置；本地原数据未修改。'; });
 document.querySelector('#ignore-legacy-chime').addEventListener('click', () => { if (!legacyChimeRecovery) return; openConfirmation({ kind: 'ignore-legacy-chime' }, '忽略无法识别的旧报时设置？', '将保留旧报时键原始内容，并以默认报时设置升级统一存档。状态卡、风险管理器及外观保持原值；此选择不会删除或改写旧键。', '忽略并使用默认值', '只有确认不再迁移旧报时设置时继续。'); });
 document.querySelector('#import-json').addEventListener('click', () => { if (writeLocked()) return; document.querySelector('#import-file').value = ''; document.querySelector('#import-file').click(); });
-document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; try { if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到存档冲突或回读不一致；请刷新读取最新状态后再恢复备份。'; return; } if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB 限制'); const raw = await file.text(); const parsed = parseBackupRaw(raw); const preview = normalizeImport(parsed, unified); assertArchiveRetention(state,preview.state.sections.intraday.state); if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到其他标签页写入；恢复未应用。'; return; } dataDialog.close(); openConfirmation({ kind: 'restore', unified: preview.state, importKind: preview.kind, migrated: preview.migration?.migrated === true }, '确认导入备份？', `${importSummary(preview.kind, preview.state, preview.migration)}\n\n导入前会先保存当前完整存档快照；导入不会产生订单。`, '确认导入', '请先导出当前完整 JSON 备份。确认前若检测到其他标签页写入，本次导入将取消。'); } catch (error) { document.querySelector('#data-feedback').textContent = `未导入：${error.code === 'V6_ARCHIVE_RETENTION_REQUIRED' ? error.message : captureMigrationMessage(error)}。原数据未改变。`; } finally { event.target.value = ''; } });
+document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; try { if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到存档冲突或回读不一致；请刷新读取最新状态后再恢复备份。'; return; } if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB 限制'); const raw = await file.text(); const parsed = parseBackupRaw(raw); const preview = normalizeImport(parsed, unified); preview.state = withBiasBoard(preview.state); assertArchiveRetention(state,preview.state.sections.intraday.state); if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到其他标签页写入；恢复未应用。'; return; } dataDialog.close(); openConfirmation({ kind: 'restore', unified: preview.state, importKind: preview.kind, migrated: preview.migration?.migrated === true }, '确认导入备份？', `${importSummary(preview.kind, preview.state, preview.migration)}\n\n导入前会先保存当前完整存档快照；导入不会产生订单。`, '确认导入', '请先导出当前完整 JSON 备份。确认前若检测到其他标签页写入，本次导入将取消。'); } catch (error) { document.querySelector('#data-feedback').textContent = `未导入：${error.code === 'V6_ARCHIVE_RETENTION_REQUIRED' ? error.message : captureMigrationMessage(error)}。原数据未改变。`; } finally { event.target.value = ''; } });
 document.querySelector('#storage-retry').addEventListener('click', () => { if (!writeLocked()) persist(); });
 document.querySelector('#start-fresh').addEventListener('click', () => { if (!writeLocked()) openConfirmation({ kind: 'fresh' }, '开始空白工作区？', '将以空白三卡开始，并在下一次保存时替换当前无法读取的本地存档。请先导出原始存档（如需保留）。', '确认开始空白', '恢复有效 JSON 备份不会覆盖原存档；开始空白工作区会在下次保存时替换它。'); });
 window.addEventListener('storage', event => { if (event.key === UNIFIED_KEY && event.newValue !== lastRaw) { externalConflict = true; saveError = 'Conflict'; chimeCoordinator?.invalidate('检测到统一存档外部修改；本页报时已停止。'); storageStatus(); renderChime(); } });
@@ -6499,7 +6930,7 @@ appearanceView = initAppearance(document.querySelector('#appearance-select'), { 
 try { researchWorkbench = initExitResearchWorkbench(document.querySelector('#exit-research-host'), { getIntraday: () => state, storage }); }
 catch (error) { const host = document.querySelector('#exit-research-host'); if (host) host.textContent = 'Exit Research 暂不可用；首页状态卡仍可正常使用。'; reportDiagnostic(error, { phase: 'exit_research_init' }); }
 function route() { const currentHash = globalThis.location?.hash || ''; const normalized = normalizeRoute(currentHash); if (globalThis.location && currentHash !== normalized) globalThis.location.hash = normalized; else { const result = applyRoute(document, normalized); if (result.route === 'exit-research') researchWorkbench?.refresh(); else researchWorkbench?.hide(); if (result.route === 'history') renderHistory(); expectationPanel?.routeChanged(['home','history'].includes(result.route)); } }
-window.addEventListener('hashchange', route); route();
+window.addEventListener('hashchange', () => notesPopup.close()); window.addEventListener('hashchange', route); route();
 try { dashboardView = initRiskDashboard(document.querySelector('#risk-dashboard-host'), {
   getState: () => unified?.sections.riskManager || { schemaVersion: 2, selectedAccountId: null, accounts: [] },
   isLocked: () => writeLocked(),

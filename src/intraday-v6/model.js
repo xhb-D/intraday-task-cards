@@ -10,6 +10,7 @@ import { assertV6State, SCHEMA_VERSION, safeTime, own, fail, singleRecordV5View 
 export { assertV6State, SCHEMA_VERSION } from './validation.js';
 export { effectiveInitialStop, effectiveBofToPbEvent, derivedManagementState, researchSetupClass } from '../model.js';
 
+import { validateDecision } from './daily-bias.js';
 // Current HTF choices extend the existing explicit-context gate; V3 inputs retain compatibility.
 export const isSetupAllowed = (direction, structure3m, type) =>
   own(CREATABLE_SETUPS, type) && ['long', 'short'].includes(direction) && (own(HTF_KEY_LEVELS, structure3m) || own(HTF_STRUCTURES_V3, structure3m));
@@ -88,12 +89,18 @@ export function changeDirection(state, symbol, direction, time = Date.now(), con
   });
 }
 
-export function chooseSetup(state, symbol, type, time = Date.now()) {
+export function chooseSetup(state, symbol, type, time = Date.now(), decision = null) {
   return transact(state, next => {
     if (!own(CREATABLE_SETUPS, type)) fail('V6_SETUP_INVALID', 'type');
     if (!safeTime(time)) fail('V6_TIME_INVALID', 'time');
-    const card = cardFor(next, symbol), direction = effectiveDirectionForSymbol(next, symbol);
-    if (!isSetupAllowed(direction, card.structure3m, type)) return { changed: false, reason: 'context' };
+    const card = cardFor(next, symbol);
+    if (decision) {
+      validateDecision(decision);
+      const locked = activeOpportunityForSymbol(next,symbol) || activeTradesForSymbol(next,symbol)[0];
+      if (locked && locked.direction !== decision.direction) return {changed:false,reason:'locked'};
+    }
+    const direction = decision?.direction ?? effectiveDirectionForSymbol(next, symbol);
+    if (!decision && !isSetupAllowed(direction, card.structure3m, type)) return { changed: false, reason: 'context' };
     const pending = activeOpportunityForSymbol(next, symbol);
     if (pending?.type === type) return { changed: false, reason: 'same' };
     if (pending) { preflightTime(pending, time); closeRecord(next, pending, 'canceled', time); }
@@ -103,6 +110,12 @@ export function chooseSetup(state, symbol, type, time = Date.now()) {
       biasAtRegistration: card.bias, structure3mAtRegistration: card.structure3m, invalidReason: null, migrationReason: null,
       enteredAt: null, endedAt: null, reason: null, attention: 'wait', stageSince: time,
       stages: [{ state: 'wait', start: time, end: null }], researchCapture: { eventSequence: 0, manualEvents: [] }, exitCapture: null };
+    if (decision) {
+      card.direction = direction;
+      opportunity.dailyBiasAtRegistration = structuredClone(decision);
+      opportunity.biasAtRegistration = decision.plans[decision.scheme === 'both' ? 'conservative' : decision.scheme].bias;
+      opportunity.structure3mAtRegistration = 'unjudged';
+    }
     next.records.push(opportunity); return { changed: true, opportunity };
   });
 }
@@ -117,10 +130,16 @@ export function setOpportunityStage(state, id, stage, time = Date.now()) {
   });
 }
 
-export function markEntered(state, id, time = Date.now(), confirmed = false) {
+export function markEntered(state, id, time = Date.now(), confirmed = false, decision = null) {
   return transact(state, next => {
     const record = recordFor(next, id); requirePending(record); preflightTime(record, time);
     if (confirmed !== true) return { changed: false, needsConfirmation: true };
+    if (record.dailyBiasAtRegistration && !decision) return {changed:false,reason:'permission'};
+    if (decision) {
+      validateDecision(decision);
+      if (decision.direction !== record.direction) return {changed:false,reason:'direction'};
+      record.dailyBiasAtEntry = structuredClone(decision);
+    }
     record.stages.at(-1).end = time; record.enteredAt = time; record.stageSince = time;
     record.stages.push({ state: 'position', start: time, end: null }); return { changed: true };
   });

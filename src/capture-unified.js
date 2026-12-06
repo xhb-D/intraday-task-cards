@@ -111,7 +111,19 @@ function validateUnifiedV1(value, migratedAt) {
   return intraday;
 }
 
+export function withBiasBoard(value, demo = false) {
+  if (value.schemaVersion === 3) return value;
+  validateUnified(value);
+  return {...value,schemaVersion:3,sections:{...value.sections,dailyBias:intradayV6.createBiasBoard(value.sections.intraday.state.cards,demo)}};
+}
 export function validateUnified(value) {
+  if (value?.schemaVersion === 3) {
+    validateEnvelopeHeader(value,3);
+    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias'],'sections');
+    intradayV6.validateBiasBoard(value.sections.dailyBias);
+    const {dailyBias,...sections} = value.sections;
+    return validateUnified({...value,schemaVersion:2,sections});
+  }
   validateEnvelopeHeader(value, 2);
   exactKeys(value.sections, ['intraday', 'riskManager', 'chime'], 'sections');
   exactKeys(value.sections.intraday, ['app', 'schemaVersion', 'savedAt', 'state', 'timezone'], 'sections.intraday');
@@ -119,6 +131,9 @@ export function validateUnified(value) {
 }
 
 export function migrateUnified(value, { migratedAt = Date.now() } = {}) {
+  if (value?.schemaVersion === 3) {
+    validateUnified(value); return {state:copy(value),migrated:false,audits:[]};
+  }
   if (value?.schemaVersion === 2) {
     // Validate every domain before the existing guarded migration transaction can write.
     validateEnvelopeHeader(value, 2);
@@ -180,7 +195,7 @@ function commitLocalV1Upgrade(storage, priorRaw, state) {
   }
 }
 
-function migrateLocalUnifiedV1(storage, priorRaw, value, legacyRaw, migratedAt) {
+function migrateLocalUnifiedV1(storage, priorRaw, value, legacyRaw, migratedAt, preview) {
   const intradayMigration = validateUnifiedV1(value, migratedAt);
   let chime;
   try {
@@ -190,11 +205,11 @@ function migrateLocalUnifiedV1(storage, priorRaw, value, legacyRaw, migratedAt) 
     return { state: display, source: 'chime-recovery', error, raw: priorRaw, legacyRaw, migration: intradayMigration };
   }
   const candidate = makeUnifiedV1Upgrade(value, intradayMigration, chime);
-  const state = commitLocalV1Upgrade(storage, priorRaw, candidate);
+  const state = commitLocalV1Upgrade(storage, priorRaw, preview ? withBiasBoard(candidate) : candidate);
   return { state, source: 'canonical-migrated', migration: intradayMigration, raw: JSON.stringify(state), legacyRaw };
 }
 
-export function continueLegacyChimeRecovery(storage, { expectedRaw, expectedLegacyRaw } = {}) {
+export function continueLegacyChimeRecovery(storage, { expectedRaw, expectedLegacyRaw, preview = false } = {}) {
   if (!storage?.getItem || !storage?.setItem) throw Object.assign(new Error('本地存储不可用'), { code: 'STORAGE_UNAVAILABLE' });
   const priorRaw = storage.getItem(UNIFIED_KEY);
   if (priorRaw !== expectedRaw) throw Object.assign(new Error('确认忽略期间统一存档已被修改'), { code: 'REVISION_CONFLICT' });
@@ -204,7 +219,7 @@ export function continueLegacyChimeRecovery(storage, { expectedRaw, expectedLega
   try { value = JSON.parse(priorRaw); } catch (cause) { throw Object.assign(new Error('统一存档已无法解析'), { code: 'RECOVERY_SOURCE_CHANGED', cause }); }
   const intradayMigration = validateUnifiedV1(value, Date.now());
   const candidate = makeUnifiedV1Upgrade(value, intradayMigration, defaultChime({ status: 'recovery-default', sourceVersion: null }));
-  const state = commitLocalV1Upgrade(storage, priorRaw, candidate);
+  const state = commitLocalV1Upgrade(storage, priorRaw, preview ? withBiasBoard(candidate) : candidate);
   return { state, migration: intradayMigration, raw: JSON.stringify(state), legacyRaw };
 }
 
@@ -237,16 +252,18 @@ export function importSummary(kind, state, migration = { migrated: false }) {
   return kind === 'unified' ? `将替换状态卡（${cards} 张、${records} 条记录）、风险管理器（${accounts} 个账户）及外观偏好${migrated}。` : `将只替换风险管理器（${accounts} 个账户）；状态卡和外观保持不变。`;
 }
 
-export function loadUnified(storage, { migratedAt = Date.now() } = {}) {
+export function loadUnified(storage, { migratedAt = Date.now(), preview = false } = {}) {
   if (!storage?.getItem) return { state: makeUnified(), source: 'storage-unavailable' };
   let raw; try { raw = storage.getItem(UNIFIED_KEY); } catch (error) { return { state: makeUnified(), source: 'storage-unavailable', error }; }
   if (raw !== null) {
     try {
       const parsed = JSON.parse(raw);
-      if (parsed?.schemaVersion === 2) {
+      if ([2,3].includes(parsed?.schemaVersion)) {
         const result = migrateUnified(parsed, { migratedAt });
-        if (!result.migrated) return { state: result.state, source: 'canonical', raw };
-        const state = commitLocalV1Upgrade(storage, raw, result.state);
+        const addBoard = preview && parsed.schemaVersion !== 3;
+        if (!result.migrated && !addBoard) return { state: result.state, source: 'canonical', raw };
+        const state = commitLocalV1Upgrade(storage, raw, addBoard ? withBiasBoard(result.state) : result.state);
+        if (addBoard && !result.migrated) return {state,source:'canonical',raw:JSON.stringify(state),notice:'旧偏见已复制至两套方案，权限暂停，待人工复核。'};
         return { state, source: 'canonical-migrated', migration: result.migration, raw: JSON.stringify(state) };
       }
       if (parsed?.schemaVersion === 1) {
@@ -254,7 +271,7 @@ export function loadUnified(storage, { migratedAt = Date.now() } = {}) {
         let legacyRaw;
         try { legacyRaw = storage.getItem(CHIME_LEGACY_KEY); }
         catch (error) { return { state: null, source: 'recovery-required', error, raw }; }
-        return migrateLocalUnifiedV1(storage, raw, parsed, legacyRaw, migratedAt);
+        return migrateLocalUnifiedV1(storage, raw, parsed, legacyRaw, migratedAt, preview);
       }
       throw Object.assign(new Error('不是受支持的统一备份'), { path: 'envelope' });
     }
@@ -267,6 +284,11 @@ export function loadUnified(storage, { migratedAt = Date.now() } = {}) {
   catch (error) { return { state: null, source: 'recovery-required', error, raw: JSON.stringify({ riskRaw, preference }) }; }
 }
 
+export function loadBiasPreview(storage, demo) {
+  const boot = loadUnified(storage,{preview:true});
+  if (!boot.state || boot.state.schemaVersion === 3) return boot;
+  return {...boot,state:withBiasBoard(boot.state,demo && boot.source === 'blank')};
+}
 export function commitUnified(storage, state, { preImport = false, expectedRaw } = {}) {
   validateUnified(state); const next = copy(state); next.revision += 1; next.savedAt = Date.now(); const raw = JSON.stringify(next);
   if (!storage?.setItem || !storage?.getItem) throw Object.assign(new Error('本地存储不可用'), { code: 'STORAGE_UNAVAILABLE' });

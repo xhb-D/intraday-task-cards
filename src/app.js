@@ -1,3 +1,6 @@
+import { attachBiasNotes } from './bias-notes-popup.js';
+import { biasDashboard } from './bias-dashboard.js';
+import { loadBiasPreview, withBiasBoard } from './capture-unified.js';
 import { renderHistoryArchive, assertArchiveRetention } from './history-archive.js';
 import { initExpectationPanel } from './expectation-panel.js';
 import { initExitResearchWorkbench } from './exit-research/ui/controller.js';
@@ -152,9 +155,10 @@ function persist() {
   }
   saveError = 'StorageUnavailable'; storageStatus(); return false;
 }
+const localBiasDemo = ['127.0.0.1','localhost','[::1]'].includes(globalThis.location?.hostname);
 function load() {
   try {
-    const boot = loadUnified(storage);
+    const boot = loadBiasPreview(storage,localBiasDemo);
     if (boot.source === 'recovery-required') { corruption = true; migrationBlockReason = captureMigrationMessage(boot.error); saveError = 'RecoveryRequired'; lastRaw = boot.raw || ''; return; }
     unified = boot.state;
     state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.sections.intraday.savedAt; restoredNotice = boot.notice || '';
@@ -193,7 +197,11 @@ function submitInitialStop(form) {
   stopEditors.delete(id);
   if (result.changed) mutate(`${opportunity.symbol} Initial Stop 已记录`, opportunity.symbol, id); else renderAll();
 }
-function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors }); }
+const notesPopup = attachBiasNotes(cardsEl, symbol => {
+  const original = lastRaw;
+  return {pair: unified.sections.dailyBias.cards[symbol], save: updates => savePlanUpdates(symbol,original,updates)};
+});
+function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
 function renderCommodityDashboard() {
   const hiddenSymbols = commodityPreferences.hiddenSymbols;
   const expanded = hiddenSymbols.length > 0 && commodityPreferences.managerExpanded;
@@ -239,8 +247,8 @@ function finishConfirmation(confirmed) {
   if (action.kind === 'ignore-legacy-chime') {
     if (!legacyChimeRecovery) return;
     try {
-      const result = continueLegacyChimeRecovery(storage, { expectedRaw: recoveryCanonicalRaw, expectedLegacyRaw: recoveryLegacyRaw });
-      unified = result.state; state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.savedAt; lastRaw = result.raw;
+      const result = continueLegacyChimeRecovery(storage, { expectedRaw: recoveryCanonicalRaw, expectedLegacyRaw: recoveryLegacyRaw, preview:true });
+      unified = result.state; state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.savedAt; lastRaw = JSON.stringify(unified);
       legacyChimeRecovery = false; recoveryCanonicalRaw = null; recoveryLegacyRaw = null; saveError = ''; restoredNotice = '已按明确确认忽略无法识别的旧报时设置；原旧键保持不变，当前使用默认报时设置。';
       appearanceView?.render(unified.preferences.appearance); dashboardView?.render(); fullRiskView?.render(); chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); renderAll(); announce('旧报时设置已忽略；统一存档已安全升级，原始旧键保持不变');
     } catch (error) { reportDiagnostic(error, { phase: 'chime_legacy_recovery' }); saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('旧报时设置未忽略；原始数据保持不变，请重新检查存档'); }
@@ -250,15 +258,34 @@ function finishConfirmation(confirmed) {
   if (action.kind !== 'restore' && storage?.getItem && storage.getItem(UNIFIED_KEY) !== action.storageRaw) { externalConflict = true; storageStatus(); announce('存档已被其他页面修改；请刷新后重新确认'); return; }
   if (action.revision !== state.revision) { reportDiagnostic(Object.assign(new Error('确认操作版本已过期'), { code: 'REVISION_CONFLICT' }), { phase: 'confirmation', relevantSymbol: action.symbol || null }); announce('任务已变化，本次确认未应用'); return; }
   if (action.kind === 'restore') { try { if (writeLocked()) return; assertArchiveRetention(state,action.unified.sections.intraday.state); const saved = saveUnified(action.unified, { preImport: true, expectedRaw: action.storageRaw }, 'unified_import_commit'); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); appearanceView?.render(unified.preferences.appearance); restoredNotice = `已恢复${action.importKind === 'unified' ? '完整备份' : '风险管理器备份'}。${action.migrated ? '其中日内数据已迁移为 V6。' : ''}仍须对照交易平台核对当前任务与持仓。`; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('备份已恢复；旧记录未合并，不发送任何订单'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('导入前快照或统一存档写入失败；当前内存未改变'); } return; }
-  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = makeUnified(fresh); assertArchiveRetention(state,candidate.sections.intraday.state); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
+  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = withBiasBoard(makeUnified(fresh)); assertArchiveRetention(state,candidate.sections.intraday.state); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
+  if (action.kind === 'reset-bias-demo') {
+    if (!localBiasDemo) return;
+    const candidate = copy(unified);
+    candidate.sections.dailyBias = intradayV6.createBiasBoard(intradayV6.createWorkspace().cards,true);
+    unified = saveUnified(candidate); lastRaw = JSON.stringify(unified); saveError = '';
+    renderAll(); announce('三张卡的演示方案已恢复'); return;
+  }
   if (!state.cards[action.symbol]) return;
-  if (action.kind === 'entry') { if (intradayV6.markEntered(state, action.opportunityId, now(), true).changed) mutate(`${action.symbol} 已确认入场`, action.symbol, action.opportunityId); }
+  if (action.kind === 'entry') { if (intradayV6.markEntered(state, action.opportunityId, now(), true, action.decision).changed) mutate(`${action.symbol} 已确认入场`, action.symbol, action.opportunityId); }
   if (action.kind === 'trade-exit') { if (intradayV6.markTradeExited(state, action.opportunityId, action.exitKind, now(), true).changed) mutate(`${action.symbol} 该笔已退出；保留方向`, action.symbol, action.opportunityId); }
   if (action.kind === 'flatten') {
     const ids = intradayV6.activeTradesForSymbol(state, action.symbol).map(record => record.id);
     if (JSON.stringify(ids) !== JSON.stringify(action.targetIds)) { announce('持仓集合已变化，请重新确认'); return; }
     if (intradayV6.markAllTradesExited(state, action.symbol, now(), true).changed) mutate(`${action.symbol} 已确认全部平仓；保留方向，新机会保持不变`, action.symbol);
   }
+}
+function savePlanUpdates(symbol,originalRaw,updates) {
+  if (writeLocked() || corruption || originalRaw !== lastRaw || !captureDataCurrent()) { announce('存档已变化，请关闭后重新编辑。'); return false; }
+  const candidate = copy(unified);
+  const updatedAt = now();
+  for (const [scheme,changes] of Object.entries(updates)) {
+    Object.assign(candidate.sections.dailyBias.cards[symbol][scheme],changes,{updatedAt});
+  }
+  try {
+    unified = saveUnified(candidate);
+    lastRaw = JSON.stringify(unified); saveError = ''; renderAll(); announce(symbol + ' 已保存'); return true;
+  } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); return false; }
 }
 function handleAction(button) {
   const { action, symbol, value, opportunityId } = button.dataset; if (!ORDER.includes(symbol)) return;
@@ -287,12 +314,28 @@ function handleAction(button) {
   }
   if (action === 'bof-to-pb') { if (intradayV6.recordBofToPb(state,record.id,now()).changed) mutate(`${symbol} 该笔当前管理：PB`,symbol,record.id); return; }
   if (action === 'bof-revert') { if (intradayV6.revertBofToPb(state,record.id,now()).changed) mutate(`${symbol} 该笔当前管理：BOF`,symbol,record.id); return; }
-  if (action === 'bias') { if (intradayV6.changeBias(state,symbol,value).changed) mutate(`${symbol} 日内偏见：${BIASES[value]}`,symbol); return; }
-  if (action === 'structure') { if (intradayV6.changeStructure(state,symbol,value).changed) mutate(`${symbol} HTF关键位：${HTF_KEY_LEVELS[value] || HTF_STRUCTURES_V3[value] || HTF_STRUCTURES_V2[value] || STRUCTURES_3M[value]}`,symbol); return; }
-  if (action === 'direction') { if (intradayV6.changeDirection(state,symbol,value,now()).changed) mutate(`${symbol} 交易方向：${CARD_DIRECTION_LABELS[value]}`,symbol); return; }
-  if (action === 'setup') { if (intradayV6.chooseSetup(state,symbol,value,now()).changed) mutate(`${symbol} 新机会已登记`,symbol); return; }
+  const pair = unified.sections.dailyBias.cards[symbol];
+  const originalRaw = lastRaw;
+  const editable = () => !writeLocked() && !corruption && originalRaw === lastRaw && captureDataCurrent();
+  if (action === 'plan-edit') {
+    biasDashboard.edit(symbol,pair,button.dataset.field,button.dataset.scheme,updates => savePlanUpdates(symbol,originalRaw,updates));
+    return;
+  }
+  if (action === 'setup' || action === 'entry') {
+    const locked = intradayV6.activeOpportunityForSymbol(state,symbol) || intradayV6.activeTradesForSymbol(state,symbol)[0];
+    biasDashboard.selectDecision(pair,locked?.direction,item => {
+      if (!editable()) return;
+      const decision = intradayV6.decisionSnapshot(pair,item.scheme,item.direction);
+      if (action === 'setup') {
+        if (intradayV6.chooseSetup(state,symbol,value,now(),decision).changed) mutate(symbol + ' 新机会已登记',symbol);
+      } else if (record.enteredAt === null && record.endedAt === null) {
+        openConfirmation({kind:'entry',symbol,opportunityId:record.id,decision},'确认 ' + symbol + ' 已实际入场？',
+          SETUP_LABELS[record.type] + ' · ' + DIRECTIONS[record.direction] + ' · ' + (intradayV6.schemeNames[item.scheme] || '保守 · 激进一致'),'确认已入场');
+      }
+    }, symbol + ' · ' + (action === 'entry' ? '入场依据' : '本次机会'));
+    return;
+  }
   if (action === 'stage') { if (intradayV6.setOpportunityStage(state,record.id,value,now()).changed) mutate(`${symbol} 新机会已切换到${STAGES[value]}`,symbol,record.id); return; }
-  if (action === 'entry') { if (record.enteredAt === null && record.endedAt === null) openConfirmation({ kind:'entry',symbol,opportunityId:record.id },`确认 ${symbol} 已实际入场？`,`${SETUP_LABELS[record.type]} · ${DIRECTIONS[record.direction]}。仅记录 HTML 人工确认，不发送订单。`,'确认已入场'); return; }
   if (action === 'trade-exit') { if (record.enteredAt !== null && record.endedAt === null) openConfirmation({ kind:'trade-exit',symbol,opportunityId:record.id },'确认这笔交易已经实际结束？',`${symbol} · ${SETUP_LABELS[record.type]}。只结束这一笔；HTML 时间仅为人工确认时间。`,'确认该笔已退出'); return; }
   if (action === 'flatten') { const targetIds = intradayV6.activeTradesForSymbol(state,symbol).map(r=>r.id); if (targetIds.length) openConfirmation({ kind:'flatten',symbol,targetIds },`确认当前 ${symbol} 的全部持仓交易都已经实际结束？`,`将结束 ${targetIds.length} 笔持仓；尚未入场的新机会保持不变。`,'确认全部已平仓','请核对真实交易平台，避免误关其他独立交易。'); return; }
   if (action === 'end') { if (intradayV6.endOpportunity(state,record.id,value,now()).changed) mutate(`${symbol} 新机会已结束`,symbol,record.id); }
@@ -360,13 +403,20 @@ document.querySelector('#dialog-cancel').addEventListener('click', () => finishC
 document.querySelector('#data-tools').addEventListener('click', () => { document.querySelector('#data-feedback').textContent = ''; dataDialog.showModal(); }); document.querySelector('#data-close').addEventListener('click', () => dataDialog.close());
 document.querySelector('#export-today').addEventListener('click', () => { download(exportMarkdown(state, 'today'), `日内机会_${dateKey(now())}.md`, 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
 document.querySelector('#export-all').addEventListener('click', () => { download(exportMarkdown(state, 'all'), '日内机会_全部.md', 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
+document.querySelector('#bias-preview-label').hidden = !localBiasDemo;
+document.querySelector('#reset-bias-demo').hidden = !localBiasDemo;
+document.querySelector('#reset-bias-demo').addEventListener('click', () => {
+  if (writeLocked() || corruption || !captureDataCurrent()) return;
+  dataDialog.close();
+  openConfirmation({kind:'reset-bias-demo'},'恢复三张卡的演示方案？','将替换两套偏见、权限、依据及复核文字。当前机会、持仓和历史仍然保留。','恢复演示方案');
+});
 document.querySelector('#export-json').addEventListener('click', () => { const payload = unified ? copy(unified) : makeEnvelope(state); download(JSON.stringify(payload, null, 2), `交易控制中心_完整备份_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成完整备份下载（状态卡、风险管理器与外观）。'; });
 document.querySelector('#export-risk-json').addEventListener('click', () => { download(JSON.stringify(unified?.sections.riskManager || { schemaVersion: 2, selectedAccountId: null, accounts: [] }, null, 2), `Trading_Risk_Manager_备份_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成风险管理器分项 JSON。'; });
 document.querySelector('#export-raw').addEventListener('click', () => { download(lastRaw || '', `日内状态卡_原始存档_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已导出未经解析的原始存档；原数据未修改。'; });
 document.querySelector('#export-chime-raw').addEventListener('click', () => { download(recoveryLegacyRaw ?? '', `自然周期报时_原始旧设置_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已导出未经解析的原始旧报时设置；本地原数据未修改。'; });
 document.querySelector('#ignore-legacy-chime').addEventListener('click', () => { if (!legacyChimeRecovery) return; openConfirmation({ kind: 'ignore-legacy-chime' }, '忽略无法识别的旧报时设置？', '将保留旧报时键原始内容，并以默认报时设置升级统一存档。状态卡、风险管理器及外观保持原值；此选择不会删除或改写旧键。', '忽略并使用默认值', '只有确认不再迁移旧报时设置时继续。'); });
 document.querySelector('#import-json').addEventListener('click', () => { if (writeLocked()) return; document.querySelector('#import-file').value = ''; document.querySelector('#import-file').click(); });
-document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; try { if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到存档冲突或回读不一致；请刷新读取最新状态后再恢复备份。'; return; } if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB 限制'); const raw = await file.text(); const parsed = parseBackupRaw(raw); const preview = normalizeImport(parsed, unified); assertArchiveRetention(state,preview.state.sections.intraday.state); if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到其他标签页写入；恢复未应用。'; return; } dataDialog.close(); openConfirmation({ kind: 'restore', unified: preview.state, importKind: preview.kind, migrated: preview.migration?.migrated === true }, '确认导入备份？', `${importSummary(preview.kind, preview.state, preview.migration)}\n\n导入前会先保存当前完整存档快照；导入不会产生订单。`, '确认导入', '请先导出当前完整 JSON 备份。确认前若检测到其他标签页写入，本次导入将取消。'); } catch (error) { document.querySelector('#data-feedback').textContent = `未导入：${error.code === 'V6_ARCHIVE_RETENTION_REQUIRED' ? error.message : captureMigrationMessage(error)}。原数据未改变。`; } finally { event.target.value = ''; } });
+document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; try { if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到存档冲突或回读不一致；请刷新读取最新状态后再恢复备份。'; return; } if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB 限制'); const raw = await file.text(); const parsed = parseBackupRaw(raw); const preview = normalizeImport(parsed, unified); preview.state = withBiasBoard(preview.state); assertArchiveRetention(state,preview.state.sections.intraday.state); if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到其他标签页写入；恢复未应用。'; return; } dataDialog.close(); openConfirmation({ kind: 'restore', unified: preview.state, importKind: preview.kind, migrated: preview.migration?.migrated === true }, '确认导入备份？', `${importSummary(preview.kind, preview.state, preview.migration)}\n\n导入前会先保存当前完整存档快照；导入不会产生订单。`, '确认导入', '请先导出当前完整 JSON 备份。确认前若检测到其他标签页写入，本次导入将取消。'); } catch (error) { document.querySelector('#data-feedback').textContent = `未导入：${error.code === 'V6_ARCHIVE_RETENTION_REQUIRED' ? error.message : captureMigrationMessage(error)}。原数据未改变。`; } finally { event.target.value = ''; } });
 document.querySelector('#storage-retry').addEventListener('click', () => { if (!writeLocked()) persist(); });
 document.querySelector('#start-fresh').addEventListener('click', () => { if (!writeLocked()) openConfirmation({ kind: 'fresh' }, '开始空白工作区？', '将以空白三卡开始，并在下一次保存时替换当前无法读取的本地存档。请先导出原始存档（如需保留）。', '确认开始空白', '恢复有效 JSON 备份不会覆盖原存档；开始空白工作区会在下次保存时替换它。'); });
 window.addEventListener('storage', event => { if (event.key === UNIFIED_KEY && event.newValue !== lastRaw) { externalConflict = true; saveError = 'Conflict'; chimeCoordinator?.invalidate('检测到统一存档外部修改；本页报时已停止。'); storageStatus(); renderChime(); } });
@@ -424,7 +474,7 @@ appearanceView = initAppearance(document.querySelector('#appearance-select'), { 
 try { researchWorkbench = initExitResearchWorkbench(document.querySelector('#exit-research-host'), { getIntraday: () => state, storage }); }
 catch (error) { const host = document.querySelector('#exit-research-host'); if (host) host.textContent = 'Exit Research 暂不可用；首页状态卡仍可正常使用。'; reportDiagnostic(error, { phase: 'exit_research_init' }); }
 function route() { const currentHash = globalThis.location?.hash || ''; const normalized = normalizeRoute(currentHash); if (globalThis.location && currentHash !== normalized) globalThis.location.hash = normalized; else { const result = applyRoute(document, normalized); if (result.route === 'exit-research') researchWorkbench?.refresh(); else researchWorkbench?.hide(); if (result.route === 'history') renderHistory(); expectationPanel?.routeChanged(['home','history'].includes(result.route)); } }
-window.addEventListener('hashchange', route); route();
+window.addEventListener('hashchange', () => notesPopup.close()); window.addEventListener('hashchange', route); route();
 try { dashboardView = initRiskDashboard(document.querySelector('#risk-dashboard-host'), {
   getState: () => unified?.sections.riskManager || { schemaVersion: 2, selectedAccountId: null, accounts: [] },
   isLocked: () => writeLocked(),

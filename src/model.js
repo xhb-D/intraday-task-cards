@@ -154,6 +154,12 @@ export function instruction(card) {
 export function assertState(state) { return assertWorkspaceState(state, SCHEMA_VERSION); }
 export function assertV4State(state) { return assertWorkspaceState(state, V4_SCHEMA_VERSION); }
 
+// Detached, validated Daily Bias record views share the existing lifecycle checks.
+const biasRecordViews = new WeakSet();
+export function markBiasRecordView(view) { biasRecordViews.add(view); return view; }
+function validRegistrationBias(state, bias) {
+  return own(BIASES,bias) || (bias === 'unset' && biasRecordViews.has(state));
+}
 function assertWorkspaceState(state, version) {
   if (!state || state.schemaVersion !== version || !Array.isArray(state.records) || !Array.isArray(state.migrationAudit) || !Number.isSafeInteger(state.sequence) || !Number.isSafeInteger(state.revision)) throw stateError('状态结构无效', 'state');
   const active = new Map(); const ids = new Set();
@@ -163,7 +169,7 @@ function assertWorkspaceState(state, version) {
     const opportunity = card.opportunity; if (!opportunity) continue;
     const holding = stateOf(card) === 'position';
     if (typeof opportunity.id !== 'string' || opportunity.id.trim() === '' || card.direction === 'none' || opportunity.symbol !== symbol || opportunity.direction !== card.direction || !newSetup(opportunity.type) || !ATTENTION.includes(opportunity.attention) || opportunity.endedAt !== null || opportunity.reason !== null || active.has(opportunity.id)) throw stateError('活动机会无效', `cards.${symbol}.opportunity`);
-    if (opportunity.zone !== null || !safeTime(opportunity.createdAt) || !safeTime(opportunity.registeredAt) || opportunity.registeredAt < opportunity.createdAt || !own(BIASES, opportunity.biasAtRegistration) || !own(STRUCTURES_3M, opportunity.structure3mAtRegistration) || opportunity.structure3mAtRegistration === 'unjudged' || opportunity.invalidReason !== null || opportunity.migrationReason !== null) throw stateError('活动机会字段无效', `cards.${symbol}.opportunity`);
+    if (opportunity.zone !== null || !safeTime(opportunity.createdAt) || !safeTime(opportunity.registeredAt) || opportunity.registeredAt < opportunity.createdAt || !validRegistrationBias(state, opportunity.biasAtRegistration) || !own(STRUCTURES_3M, opportunity.structure3mAtRegistration) || (opportunity.structure3mAtRegistration === 'unjudged' && !biasRecordViews.has(state)) || opportunity.invalidReason !== null || opportunity.migrationReason !== null) throw stateError('活动机会字段无效', `cards.${symbol}.opportunity`);
     if ((opportunity.enteredAt !== null && !safeTime(opportunity.enteredAt)) || !Array.isArray(opportunity.stages) || !opportunity.stages.length) throw stateError('活动机会时间字段无效', `cards.${symbol}.opportunity`);
     const last = assertTimeline(opportunity, `cards.${symbol}.opportunity`, true);
     if (last.start !== opportunity.stageSince || last.state !== stateOf(card) || (opportunity.enteredAt !== null) !== holding) throw stateError('阶段状态无效', `cards.${symbol}.opportunity.stages`);
@@ -172,7 +178,7 @@ function assertWorkspaceState(state, version) {
   }
   for (const [index, record] of state.records.entries()) {
     const path = `records.${index}`;
-    if (!record || typeof record.id !== 'string' || record.id.trim() === '' || ids.has(record.id) || Object.hasOwn(record, 'zoneDraft') || !ORDER.includes(record.symbol) || !validSetup(record.type) || !['long', 'short'].includes(record.direction) || !own(BIASES, record.biasAtRegistration) || !own(STRUCTURES_3M, record.structure3mAtRegistration) || !safeTime(record.createdAt) || !safeTime(record.registeredAt) || !safeTime(record.stageSince) || !Array.isArray(record.stages) || !record.stages.length) throw stateError('记录无效', path);
+    if (!record || typeof record.id !== 'string' || record.id.trim() === '' || ids.has(record.id) || Object.hasOwn(record, 'zoneDraft') || !ORDER.includes(record.symbol) || !validSetup(record.type) || !['long', 'short'].includes(record.direction) || !validRegistrationBias(state, record.biasAtRegistration) || !own(STRUCTURES_3M, record.structure3mAtRegistration) || !safeTime(record.createdAt) || !safeTime(record.registeredAt) || !safeTime(record.stageSince) || !Array.isArray(record.stages) || !record.stages.length) throw stateError('记录无效', path);
     if (newSetup(record.type) ? record.zone !== null : typeof record.zone !== 'string' || !record.zone.trim()) throw stateError('记录关键位置字段无效', `${path}.zone`);
     if (!['wait', 'signal'].includes(record.attention) || (record.enteredAt !== null && !safeTime(record.enteredAt)) || (record.endedAt !== null && !safeTime(record.endedAt))) throw stateError('记录时间或阶段无效', path);
     if (record.invalidReason !== null && !['structure_change', 'bias_change'].includes(record.invalidReason)) throw stateError('失效原因无效', `${path}.invalidReason`);

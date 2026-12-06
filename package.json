@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test",
+    "test:browser": "node scripts/preview-browser-check.cjs",
     "test:coverage": "node --test",
     "serve": "npx serve ."
   }
