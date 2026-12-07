@@ -5,19 +5,23 @@ export const biasDashboard = (() => {
   const escape = value => String(value).replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const titles = {bias:'日内偏见',permission:'当前交易权限',notes:'整理旧记录'};
   const label = (plan,key) => key === 'bias' ? dashboardBiases[plan.bias] : plan.permission === 'range_edges' ? '待重新设置' : (plan.temporary ? '暂时' : '') + permissions[plan.permission];
-  const noteTitles = {biasReason:'偏见依据',pauseReason:'暂停原因',resumeCondition:'恢复条件',revokeCondition:'临时权限撤销条件'};
+  const noteTitles = {biasReason:'偏见依据',pauseNote:'暂停原因和恢复条件',revokeCondition:'临时权限撤销条件'};
   function noteFields(plan,key) {
     if (key === 'bias') return plan.bias === 'unset' ? [] : ['biasReason'];
-    if (plan.permission === 'paused') return ['pauseReason','resumeCondition'];
+    if (plan.permission === 'paused') return ['pauseNote'];
     return plan.temporary ? ['revokeCondition'] : [];
+  }
+  function noteValue(plan,prop) {
+    if (prop === 'pauseNote') return [plan.pauseReason,plan.resumeCondition].filter(Boolean).join('\n');
+    return plan[prop] || '';
   }
   function noteText(pair,key,scheme) {
     const plan = pair[scheme === 'both' ? 'conservative' : scheme];
     const rows = [];
     for (const prop of noteFields(plan,key)) {
-      const split = scheme === 'both' && pair.conservative[prop] !== pair.aggressive[prop];
+      const split = scheme === 'both' && noteValue(pair.conservative,prop) !== noteValue(pair.aggressive,prop);
       for (const id of split ? Object.keys(schemeNames) : [scheme]) {
-        const value = (pair[id] || plan)[prop];
+        const value = noteValue(pair[id] || plan,prop);
         if (value?.trim()) rows.push(`<dt>${split ? schemeNames[id]+' · ' : ''}${noteTitles[prop]}</dt><dd>${escape(value)}</dd>`);
       }
     }
@@ -67,6 +71,14 @@ export const biasDashboard = (() => {
       const updates = {};
       for (const [scheme,form] of forms) {
         const changes = Object.fromEntries(new FormData(form));
+        const pauseNote = form.elements.namedItem('pauseNote');
+        if (pauseNote) {
+          delete changes.pauseNote;
+          if (pauseNote.value !== pauseNote.defaultValue.replace(/\r\n?/g,'\n')) {
+            changes.pauseReason = pauseNote.value;
+            changes.resumeCondition = '';
+          }
+        }
         if (key === 'permission') changes.temporary = form.elements.temporary.checked;
         if (Object.entries(changes).some(([key,value]) => pair[scheme][key] !== value)) updates[scheme] = changes;
       }
@@ -79,7 +91,7 @@ export const biasDashboard = (() => {
       const group = form.querySelector('fieldset');
       function addNote(prop,title) {
         const row = document.createElement('label'), area = document.createElement('textarea');
-        area.name = prop; area.value = plan[prop] || ''; area.rows = 2;
+        area.name = prop; area.defaultValue = noteValue(plan,prop); area.rows = 2;
         row.append(title,area); group.append(row);
         return row;
       }
@@ -104,15 +116,14 @@ export const biasDashboard = (() => {
           const row = document.createElement('label'), temp = document.createElement('input');
           temp.name = 'temporary'; temp.type = 'checkbox'; temp.checked = plan.temporary;
           row.append(temp,'暂时'); group.append(row);
-          const pause = addNote('pauseReason',noteTitles.pauseReason);
-          const resume = addNote('resumeCondition',noteTitles.resumeCondition);
+          const pause = addNote('pauseNote',noteTitles.pauseNote);
           const revoke = addNote('revokeCondition',noteTitles.revokeCondition);
           const sync = () => {
             temp.disabled = !['long_only','short_only'].includes(form.elements.permission.value);
             if (temp.disabled) temp.checked = false;
             row.hidden = temp.disabled;
             const paused = form.elements.permission.value === 'paused';
-            pause.hidden = resume.hidden = !paused;
+            pause.hidden = !paused;
             revoke.hidden = !temp.checked;
           };
           group.addEventListener('change',sync); sync();

@@ -169,3 +169,15 @@ test('Old unclassified notes survive migration, reload and import',()=>{
   assert.deepEqual(withBiasBoard(old).sections.dailyBias,migrated.sections.dailyBias);
   assert.deepEqual(loadBiasPreview(storage,true).state,migrated);
 });
+
+test('Paused plans display one combined note, preserving old text order and independent plans',()=>{
+  const plans=board().cards.ES;
+  Object.assign(plans.conservative,{pauseReason:'等待',resumeCondition:'确认后复核'});
+  plans.aggressive.pauseReason='等待\n确认后复核';
+  const same=html('ES',plans);
+  assert.equal(same.split('暂停原因和恢复条件').length,2);
+  assert.match(same,/<dd>等待\n确认后复核<\/dd>/);
+  plans.aggressive.pauseReason='';
+  assert.match(html('ES',plans),/保守 · 暂停原因和恢复条件/);
+  assert.doesNotMatch(html('ES',plans),/激进 · 暂停原因和恢复条件/);
+});
