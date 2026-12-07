@@ -1,4 +1,3 @@
-import { attachBiasNotes } from './bias-notes-popup.js';
 import { biasDashboard } from './bias-dashboard.js';
 import { loadBiasPreview, withBiasBoard } from './capture-unified.js';
 import { renderHistoryArchive, assertArchiveRetention } from './history-archive.js';
@@ -197,10 +196,6 @@ function submitInitialStop(form) {
   stopEditors.delete(id);
   if (result.changed) mutate(`${opportunity.symbol} Initial Stop 已记录`, opportunity.symbol, id); else renderAll();
 }
-const notesPopup = attachBiasNotes(cardsEl, symbol => {
-  const original = lastRaw;
-  return {pair: unified.sections.dailyBias.cards[symbol], save: updates => savePlanUpdates(symbol,original,updates)};
-});
 function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
 function renderCommodityDashboard() {
   const hiddenSymbols = commodityPreferences.hiddenSymbols;
@@ -474,7 +469,7 @@ appearanceView = initAppearance(document.querySelector('#appearance-select'), { 
 try { researchWorkbench = initExitResearchWorkbench(document.querySelector('#exit-research-host'), { getIntraday: () => state, storage }); }
 catch (error) { const host = document.querySelector('#exit-research-host'); if (host) host.textContent = 'Exit Research 暂不可用；首页状态卡仍可正常使用。'; reportDiagnostic(error, { phase: 'exit_research_init' }); }
 function route() { const currentHash = globalThis.location?.hash || ''; const normalized = normalizeRoute(currentHash); if (globalThis.location && currentHash !== normalized) globalThis.location.hash = normalized; else { const result = applyRoute(document, normalized); if (result.route === 'exit-research') researchWorkbench?.refresh(); else researchWorkbench?.hide(); if (result.route === 'history') renderHistory(); expectationPanel?.routeChanged(['home','history'].includes(result.route)); } }
-window.addEventListener('hashchange', () => notesPopup.close()); window.addEventListener('hashchange', route); route();
+window.addEventListener('hashchange', route); route();
 try { dashboardView = initRiskDashboard(document.querySelector('#risk-dashboard-host'), {
   getState: () => unified?.sections.riskManager || { schemaVersion: 2, selectedAccountId: null, accounts: [] },
   isLocked: () => writeLocked(),

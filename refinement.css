@@ -270,18 +270,15 @@
 .db-chip[data-tone=unset] { border-style:dashed; background:transparent; color:var(--text-secondary); }
 
 .db-states { display:grid; gap:.8rem; min-width:0 }
-.db-note-trigger { justify-self:start; min-height:36px; padding:4px 8px; font:inherit; font-size:13px; color:var(--text-secondary); border:0; border-radius:6px; background:transparent; cursor:pointer }
-.db-note-trigger:hover,.db-note-trigger[aria-expanded=true] { color:var(--text-primary); background:var(--bg-surface-secondary) }
-.db-note-popup { position:fixed; z-index:100; box-sizing:border-box; overflow:auto; overscroll-behavior:contain; padding:8px; border:1px solid var(--border); border-radius:10px; background:var(--bg-surface); color:var(--text-primary); box-shadow:0 5px 22px #0003; font-size:12px; line-height:1.45 }
-.db-note-popup header { display:flex; align-items:center; justify-content:space-between; padding:2px 6px }
-.db-note-popup button { font:inherit; color:inherit; padding:3px 7px; border-radius:5px; border:0; background:transparent; cursor:pointer }
-.db-note-plan { margin-top:5px }
-.db-note-plan header { background:light-dark(#f5f0e8,#332f29); border-radius:5px }
-.db-note-plan[data-plan=aggressive] header { background:light-dark(#eaf1f8,#273341) }
-.db-note-plan dl { display:grid; grid-template-columns:auto 1fr; gap:3px 7px; margin:5px 6px }
-.db-note-plan dt { color:var(--text-secondary) }
-.db-note-plan dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
-.db-note-plan label { display:grid; margin:4px }
-.db-note-plan textarea { box-sizing:border-box; width:100%; resize:vertical; font:inherit; background:var(--bg-surface); color:var(--text-primary); border:1px solid var(--border); border-radius:4px }
-.db-note-popup [data-note-save] { display:block; margin-left:auto; background:var(--bg-surface-secondary) }
-@media (pointer:coarse) { .db-note-popup button,.db-note-trigger { min-height:40px } .db-note-plan textarea { font-size:16px } }
+.db-inline-notes { min-width:0; font-size:12px; line-height:1.5 }
+.db-inline-notes header { display:flex; align-items:center; justify-content:space-between }
+.db-inline-notes header button { font:inherit; padding:4px 8px; color:var(--text-secondary); background:transparent; border:0; cursor:pointer }
+.db-inline-plan { margin-top:4px; padding:5px 8px; border-radius:6px; background:var(--bg-surface-secondary) }
+.db-inline-plan[data-plan=aggressive] { background:light-dark(#eaf1f8,#273341) }
+.db-inline-plan[data-plan=conservative] { background:light-dark(#f5f0e8,#332f29) }
+.db-inline-plan dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 8px; margin:2px 0 0 }
+.db-inline-plan dt { color:var(--text-secondary) }
+.db-inline-plan dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
+.db-state-notes { display:grid; gap:1px; min-width:0; margin:2px 0; font-size:12px; line-height:1.45 }
+.db-state-notes dt { color:var(--text-secondary) }
+.db-state-notes dd { margin:0 0 3px; white-space:pre-wrap; overflow-wrap:anywhere }

@@ -112,7 +112,10 @@ function validateUnifiedV1(value, migratedAt) {
 }
 
 export function withBiasBoard(value, demo = false) {
-  if (value.schemaVersion === 3) return value;
+  if (value.schemaVersion === 3) {
+    const dailyBias = intradayV6.upgradeBiasBoard(value.sections.dailyBias);
+    return dailyBias === value.sections.dailyBias ? value : {...value,sections:{...value.sections,dailyBias}};
+  }
   validateUnified(value);
   return {...value,schemaVersion:3,sections:{...value.sections,dailyBias:intradayV6.createBiasBoard(value.sections.intraday.state.cards,demo)}};
 }
@@ -260,9 +263,11 @@ export function loadUnified(storage, { migratedAt = Date.now(), preview = false 
       const parsed = JSON.parse(raw);
       if ([2,3].includes(parsed?.schemaVersion)) {
         const result = migrateUnified(parsed, { migratedAt });
-        const addBoard = preview && parsed.schemaVersion !== 3;
+        const upgradeNotes = preview && parsed.sections.dailyBias?.version === 1;
+        const addBoard = preview && (parsed.schemaVersion !== 3 || upgradeNotes);
         if (!result.migrated && !addBoard) return { state: result.state, source: 'canonical', raw };
         const state = commitLocalV1Upgrade(storage, raw, addBoard ? withBiasBoard(result.state) : result.state);
+        if (upgradeNotes) return {state,source:'canonical',raw:JSON.stringify(state)};
         if (addBoard && !result.migrated) return {state,source:'canonical',raw:JSON.stringify(state),notice:'旧偏见已复制至两套方案，权限暂停，待人工复核。'};
         return { state, source: 'canonical-migrated', migration: result.migration, raw: JSON.stringify(state) };
       }

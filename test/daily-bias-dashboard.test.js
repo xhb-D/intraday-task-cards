@@ -66,7 +66,9 @@ for (const corrupt of ['{broken', 'bad plan', 'unknown version']) test('Corrupti
 test('Historical range snapshots remain readable while current range settings require a manual replacement',()=>{
   const plans=board().cards.GC, state=workspace();
   for(const plan of Object.values(plans)) plan.permission='range_edges';
-  const historical={version:1,scheme:'both',direction:'long',plans};
+  const historical={version:1,scheme:'both',direction:'long',plans:structuredClone(plans)};
+  for (const plan of Object.values(historical.plans))
+    for (const field of ['biasReason','pauseReason','resumeCondition','revokeCondition']) delete plan[field];
   const rec=model.chooseSetup(state,'GC','spb',1,historical).opportunity;
   assert.doesNotThrow(()=>makeEnvelope(state));
   assert.equal(rec.dailyBiasAtRegistration.plans.conservative.permission,'range_edges');
@@ -128,4 +130,42 @@ test('A permitted opportunity records an explicitly unset bias without fabricati
   model.markTradeExited(state,record.id,'UNKNOWN',4,true);
   assert.match(renderHistoryArchive(state),/未设置 · 只找多/);
   assert.doesNotThrow(()=>makeEnvelope(state));
+});
+
+test('Home shows only populated note rows and combines matching plans',()=>{
+  const plans = board().cards.GC;
+  assert.doesNotMatch(html('GC',plans),/<dt>复核条件/);
+  plans.aggressive.reviewCondition = '等下一根收盘';
+  const split = html('GC',plans);
+  assert.match(split,/<b>激进<\/b><dl><dt>复核条件<\/dt><dd>等下一根收盘<\/dd>/);
+  assert.doesNotMatch(split,/<dt>当前依据|<template>/);
+  plans.conservative.reviewCondition = plans.aggressive.reviewCondition;
+  assert.equal(html('GC',plans).split('等下一根收盘').length,2);
+});
+
+test('State-specific notes follow their own scheme, status and temporary flag',()=>{
+  const plans=board().cards.CL;
+  Object.assign(plans.conservative,{biasReason:'保守依据',pauseReason:'等待确认',resumeCondition:'确认后复核',revokeCondition:'隐藏撤销'});
+  Object.assign(plans.aggressive,{biasReason:'激进依据',pauseReason:'隐藏暂停',revokeCondition:'许可撤销'});
+  const split=html('CL',plans);
+  for (const value of ['保守依据','等待确认','确认后复核','激进依据','许可撤销']) assert.ok(split.includes(value));
+  assert.doesNotMatch(split,/隐藏撤销|隐藏暂停/);
+  plans.aggressive.bias=plans.conservative.bias;
+  assert.match(html('CL',plans),/激进 · 偏见依据/);
+  plans.aggressive.biasReason=plans.conservative.biasReason;
+  assert.equal(html('CL',plans).split('保守依据').length,2);
+});
+test('Old unclassified notes survive migration, reload and import',()=>{
+  const old=withBiasBoard(makeUnified(),true), board=old.sections.dailyBias;
+  board.version=1;
+  for (const pair of Object.values(board.cards)) for (const plan of Object.values(pair))
+    for (const key of ['biasReason','pauseReason','resumeCondition','revokeCondition']) delete plan[key];
+  board.cards.GC.aggressive.reviewCondition='一段同时写有原因和条件的原文';
+  const raw=JSON.stringify(old),storage=store(raw);
+  const migrated=loadBiasPreview(storage,true).state;
+  assert.equal(storage.getItem(PRE_UPGRADE_KEY),raw);
+  assert.equal(migrated.sections.dailyBias.cards.GC.aggressive.pauseReason,'');
+  assert.equal(migrated.sections.dailyBias.cards.GC.aggressive.reviewCondition,board.cards.GC.aggressive.reviewCondition);
+  assert.deepEqual(withBiasBoard(old).sections.dailyBias,migrated.sections.dailyBias);
+  assert.deepEqual(loadBiasPreview(storage,true).state,migrated);
 });

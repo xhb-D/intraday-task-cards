@@ -3,13 +3,31 @@ import { intradayV6 } from './intraday-v6/index.js';
 export const biasDashboard = (() => {
   const {dashboardBiases,schemeNames,permissions,samePermission,executionChoices} = intradayV6;
   const escape = value => String(value).replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const titles = {bias:'日内偏见',permission:'当前交易权限',notes:'依据与复核'};
+  const titles = {bias:'日内偏见',permission:'当前交易权限',notes:'整理旧记录'};
   const label = (plan,key) => key === 'bias' ? dashboardBiases[plan.bias] : plan.permission === 'range_edges' ? '待重新设置' : (plan.temporary ? '暂时' : '') + permissions[plan.permission];
+  const noteTitles = {biasReason:'偏见依据',pauseReason:'暂停原因',resumeCondition:'恢复条件',revokeCondition:'临时权限撤销条件'};
+  function noteFields(plan,key) {
+    if (key === 'bias') return plan.bias === 'unset' ? [] : ['biasReason'];
+    if (plan.permission === 'paused') return ['pauseReason','resumeCondition'];
+    return plan.temporary ? ['revokeCondition'] : [];
+  }
+  function noteText(pair,key,scheme) {
+    const plan = pair[scheme === 'both' ? 'conservative' : scheme];
+    const rows = [];
+    for (const prop of noteFields(plan,key)) {
+      const split = scheme === 'both' && pair.conservative[prop] !== pair.aggressive[prop];
+      for (const id of split ? Object.keys(schemeNames) : [scheme]) {
+        const value = (pair[id] || plan)[prop];
+        if (value?.trim()) rows.push(`<dt>${split ? schemeNames[id]+' · ' : ''}${noteTitles[prop]}</dt><dd>${escape(value)}</dd>`);
+      }
+    }
+    return rows.length ? `<dl class="db-state-notes">${rows.join('')}</dl>` : '';
+  }
   function chip(symbol,pair,key,scheme) {
     const plan = pair[scheme === 'both' ? 'conservative' : scheme];
     const caption = schemeNames[scheme] || '保守 · 激进一致';
     const status = label(plan,key);
-    return `<button class="db-chip" type="button" data-action="plan-edit" data-symbol="${symbol}" data-field="${key}" data-scheme="${scheme}" data-tone="${plan[key]}" aria-label="${symbol} ${titles[key]} ${caption} ${status}"><span>${status}</span>${scheme === 'both' ? '<small>保守 · 激进一致</small>' : ''}</button>`;
+    return `<button class="db-chip" type="button" data-action="plan-edit" data-symbol="${symbol}" data-field="${key}" data-scheme="${scheme}" data-tone="${plan[key]}" aria-label="${symbol} ${titles[key]} ${caption} ${status}"><span>${status}</span>${scheme === 'both' ? '<small>保守 · 激进一致</small>' : ''}</button>` + noteText(pair,key,scheme);
   }
   function columns(symbol,pair,keys) {
     const panels = Object.entries(schemeNames).map(([scheme,name]) => {
@@ -25,11 +43,16 @@ export const biasDashboard = (() => {
     return keys.map(key => `<section class="db-field"><strong>${titles[key]}</strong>${merged[key] ? chip(symbol,pair,key,'both') : columns(symbol,pair,[key])}</section>`).join('');
   }
   function card(symbol,pair) {
-    const notes = Object.entries(schemeNames).map(([scheme,name]) => {
-      const plan = pair[scheme];
-      return `<section class="db-note-plan" data-plan="${scheme}"><header><b>${name}方案</b><button type="button" data-note-edit="${scheme}" aria-label="编辑${name}记录">编辑</button></header><dl><dt>当前依据</dt><dd>${escape(plan.basis || '—')}</dd><dt>复核条件</dt><dd>${escape(plan.reviewCondition || '—')}</dd></dl></section>`;
+    const fields = [['basis','当前依据'],['reviewCondition','复核条件']];
+    const matching = fields.every(([key]) => pair.conservative[key] === pair.aggressive[key]);
+    const groups = matching ? [['conservative','保守 · 激进一致']] : Object.entries(schemeNames);
+    const notes = groups.map(([scheme,name]) => {
+      const rows = fields.filter(([key]) => pair[scheme][key].trim()).map(([key,title]) =>
+        `<dt>${title}</dt><dd>${escape(pair[scheme][key])}</dd>`
+      ).join('');
+      return rows ? `<section class="db-inline-plan" data-plan="${matching ? 'both' : scheme}"><b>${name}</b><dl>${rows}</dl></section>` : '';
     }).join('');
-    return `<div class="db-board"><div class="db-states">${states(symbol,pair)}</div><button type="button" class="db-note-trigger" data-symbol="${symbol}" aria-haspopup="dialog" aria-expanded="false">依据与复核</button><template>${notes}</template></div>`;
+    return `<div class="db-board"><div class="db-states">${states(symbol,pair)}</div>${notes ? `<section class="db-inline-notes"><header><strong>旧记录 · 待归类</strong><button type="button" data-action="plan-edit" data-field="notes" data-scheme="both" data-symbol="${symbol}" aria-label="${symbol} 编辑依据与复核">整理</button></header>${notes}</section>` : ''}</div>`;
   }
   function edit(symbol,pair,key,selected,save) {
     const dialog = document.querySelector('#bias-dialog');
@@ -54,12 +77,16 @@ export const biasDashboard = (() => {
       const plan = pair[scheme], form = document.createElement('form');
       form.innerHTML = `<fieldset><legend>${name}方案</legend></fieldset>`;
       const group = form.querySelector('fieldset');
+      function addNote(prop,title) {
+        const row = document.createElement('label'), area = document.createElement('textarea');
+        area.name = prop; area.value = plan[prop] || ''; area.rows = 2;
+        row.append(title,area); group.append(row);
+        return row;
+      }
       if (key === 'notes') {
-        for (const [prop,title] of [['basis','当前依据'],['reviewCondition','复核条件']]) {
-          const row = document.createElement('label'), area = document.createElement('textarea');
-          area.name = prop; area.value = plan[prop]; area.rows = 2;
-          row.append(title,area); group.append(row);
-        }
+        for (const prop of [...noteFields(plan,'bias'),...noteFields(plan,'permission')]) addNote(prop,noteTitles[prop]);
+        if (plan.basis) addNote('basis','旧记录 · 当前依据');
+        if (plan.reviewCondition) addNote('reviewCondition','旧记录 · 复核条件');
       } else {
         const options = key === 'bias' ? dashboardBiases : permissions;
         for (const [value,title] of Object.entries(options)) {
@@ -68,21 +95,25 @@ export const biasDashboard = (() => {
           radio.type = 'radio'; radio.name = key; radio.value = value; radio.checked = (plan[key] === 'range_edges' ? 'unset' : plan[key]) === value;
           row.append(radio,title); group.append(row);
         }
+        if (key === 'bias') {
+          const reason = addNote('biasReason',noteTitles.biasReason);
+          const sync = () => { reason.hidden = form.elements.bias.value === 'unset'; };
+          group.addEventListener('change',sync); sync();
+        }
         if (key === 'permission') {
           const row = document.createElement('label'), temp = document.createElement('input');
           temp.name = 'temporary'; temp.type = 'checkbox'; temp.checked = plan.temporary;
           row.append(temp,'暂时'); group.append(row);
-          const review = document.createElement('label'), area = document.createElement('textarea');
-          area.name = 'reviewCondition'; area.value = plan.reviewCondition; area.rows = 2;
-          const prompt = document.createTextNode('');
-          review.append(prompt,area); group.append(review);
+          const pause = addNote('pauseReason',noteTitles.pauseReason);
+          const resume = addNote('resumeCondition',noteTitles.resumeCondition);
+          const revoke = addNote('revokeCondition',noteTitles.revokeCondition);
           const sync = () => {
             temp.disabled = !['long_only','short_only'].includes(form.elements.permission.value);
             if (temp.disabled) temp.checked = false;
             row.hidden = temp.disabled;
             const paused = form.elements.permission.value === 'paused';
-            review.hidden = !paused && !temp.checked;
-            prompt.textContent = paused ? '什么条件下可以恢复？' : '什么条件下撤销临时权限？';
+            pause.hidden = resume.hidden = !paused;
+            revoke.hidden = !temp.checked;
           };
           group.addEventListener('change',sync); sync();
         }
