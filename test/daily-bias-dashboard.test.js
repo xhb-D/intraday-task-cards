@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {intradayV6 as model} from '../src/intraday-v6/index.js';
 import {captureUi} from '../src/capture-ui.js';
+import {biasDashboard} from '../src/bias-dashboard.js';
 import {renderHistoryArchive} from '../src/history-archive.js';
 import {makeEnvelope} from '../src/capture-persistence.js';
 import {makeUnified,withBiasBoard,normalizeImport,loadBiasPreview,commitUnified,UNIFIED_KEY,PRE_UPGRADE_KEY} from '../src/capture-unified.js';
@@ -180,4 +181,34 @@ test('Paused plans display one combined note, preserving old text order and inde
   plans.aggressive.pauseReason='';
   assert.match(html('ES',plans),/保守 · 暂停原因和恢复条件/);
   assert.doesNotMatch(html('ES',plans),/激进 · 暂停原因和恢复条件/);
+});
+
+test('Each board clears its own saved note fields, including hidden and legacy notes', () => {
+  const value = withBiasBoard(makeUnified(), true);
+  const {cards} = value.sections.dailyBias;
+  const fields = ['basis', 'reviewCondition', 'biasReason', 'pauseReason', 'resumeCondition', 'revokeCondition'];
+  for (const [symbol, plans] of Object.entries(cards)) {
+    for (const [scheme, plan] of Object.entries(plans)) {
+      for (const field of fields) plan[field] = `${symbol}-${scheme}-${field}`;
+    }
+    assert.equal((html(symbol, plans).match(/data-action="clear-plan-notes"/g) || []).length, 1);
+    assert.match(html(symbol, plans), new RegExp(`aria-label="清空 ${symbol} 看板文字">`));
+  }
+  const before = structuredClone(value);
+  const updates = biasDashboard.clearNoteUpdates(cards.CL);
+  assert.deepEqual(value, before);
+  for (const [scheme, changes] of Object.entries(updates)) Object.assign(cards.CL[scheme], changes);
+
+  const storage = store();
+  commitUnified(storage, value, {expectedRaw:null});
+  const saved = loadBiasPreview(storage, true).state.sections;
+  for (const [symbol, plans] of Object.entries(before.sections.dailyBias.cards)) {
+    for (const [scheme, plan] of Object.entries(plans)) {
+      if (symbol === 'CL') for (const field of fields) plan[field] = '';
+      assert.deepEqual(saved.dailyBias.cards[symbol][scheme], plan);
+    }
+  }
+  assert.deepEqual(saved.intraday, before.sections.intraday);
+  assert.deepEqual(biasDashboard.clearNoteUpdates(saved.dailyBias.cards.CL), {});
+  assert.match(html('CL', saved.dailyBias.cards.CL), /aria-label="清空 CL 看板文字" disabled>/);
 });

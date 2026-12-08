@@ -2934,6 +2934,15 @@ const biasDashboard = (() => {
   const titles = {bias:'日内偏见',permission:'当前交易权限',notes:'整理旧记录'};
   const label = (plan,key) => key === 'bias' ? dashboardBiases[plan.bias] : plan.permission === 'range_edges' ? '待重新设置' : (plan.temporary ? '暂时' : '') + permissions[plan.permission];
   const noteTitles = {biasReason:'偏见依据',pauseNote:'暂停原因和恢复条件',revokeCondition:'临时权限撤销条件'};
+  const savedNoteFields = ['biasReason', 'pauseReason', 'resumeCondition', 'revokeCondition', 'basis', 'reviewCondition'];
+  function clearNoteUpdates(pair) {
+    const updates = {};
+    for (const scheme of Object.keys(schemeNames)) {
+      const populated = savedNoteFields.filter(field => pair[scheme][field]);
+      if (populated.length) updates[scheme] = Object.fromEntries(populated.map(field => [field, '']));
+    }
+    return updates;
+  }
   function noteFields(plan,key) {
     if (key === 'bias') return plan.bias === 'unset' ? [] : ['biasReason'];
     if (plan.permission === 'paused') return ['pauseNote'];
@@ -2984,7 +2993,9 @@ const biasDashboard = (() => {
       ).join('');
       return rows ? `<section class="db-inline-plan" data-plan="${matching ? 'both' : scheme}"><b>${name}</b><dl>${rows}</dl></section>` : '';
     }).join('');
-    return `<div class="db-board"><div class="db-states">${states(symbol,pair)}</div>${notes ? `<section class="db-inline-notes"><header><strong>旧记录 · 待归类</strong><button type="button" data-action="plan-edit" data-field="notes" data-scheme="both" data-symbol="${symbol}" aria-label="${symbol} 编辑依据与复核">整理</button></header>${notes}</section>` : ''}</div>`;
+    const hasSavedNotes = Object.keys(clearNoteUpdates(pair)).length > 0;
+    const clearButton = `<button class="db-clear-notes" type="button" data-action="clear-plan-notes" data-symbol="${symbol}" aria-label="清空 ${symbol} 看板文字"${hasSavedNotes ? '' : ' disabled'}>清空看板文字</button>`;
+    return `<div class="db-board"><div class="db-states">${states(symbol,pair)}</div>${notes ? `<section class="db-inline-notes"><header><strong>旧记录 · 待归类</strong><button type="button" data-action="plan-edit" data-field="notes" data-scheme="both" data-symbol="${symbol}" aria-label="${symbol} 编辑依据与复核">整理</button></header>${notes}</section>` : ''}${clearButton}</div>`;
   }
   function edit(symbol,pair,key,selected,save) {
     const dialog = document.querySelector('#bias-dialog');
@@ -3085,7 +3096,7 @@ const biasDashboard = (() => {
     if (!choices.length) body.textContent = '当前权限未放行此方向。';
     dialog.showModal();
   }
-  return {card,edit,selectDecision};
+  return {card,clearNoteUpdates,edit,selectDecision};
 })();
 
 
@@ -6649,6 +6660,12 @@ function finishConfirmation(confirmed) {
     renderAll(); announce('三张卡的演示方案已恢复'); return;
   }
   if (!state.cards[action.symbol]) return;
+  if (action.kind === 'clear-plan-notes') {
+    if (savePlanUpdates(action.symbol, action.storageRaw, action.updates, `${action.symbol} 看板文字已清空`)) {
+      cardsEl.querySelector(`article[data-symbol="${action.symbol}"] .card-toggle`)?.focus({ preventScroll: true });
+    }
+    return;
+  }
   if (action.kind === 'entry') { if (intradayV6.markEntered(state, action.opportunityId, now(), true, action.decision).changed) mutate(`${action.symbol} 已确认入场`, action.symbol, action.opportunityId); }
   if (action.kind === 'trade-exit') { if (intradayV6.markTradeExited(state, action.opportunityId, action.exitKind, now(), true).changed) mutate(`${action.symbol} 该笔已退出；保留方向`, action.symbol, action.opportunityId); }
   if (action.kind === 'flatten') {
@@ -6657,7 +6674,7 @@ function finishConfirmation(confirmed) {
     if (intradayV6.markAllTradesExited(state, action.symbol, now(), true).changed) mutate(`${action.symbol} 已确认全部平仓；保留方向，新机会保持不变`, action.symbol);
   }
 }
-function savePlanUpdates(symbol,originalRaw,updates) {
+function savePlanUpdates(symbol,originalRaw,updates,message = `${symbol} 已保存`) {
   if (writeLocked() || corruption || originalRaw !== lastRaw || !captureDataCurrent()) { announce('存档已变化，请关闭后重新编辑。'); return false; }
   const candidate = copy(unified);
   const updatedAt = now();
@@ -6666,7 +6683,7 @@ function savePlanUpdates(symbol,originalRaw,updates) {
   }
   try {
     unified = saveUnified(candidate);
-    lastRaw = JSON.stringify(unified); saveError = ''; renderAll(); announce(symbol + ' 已保存'); return true;
+    lastRaw = JSON.stringify(unified); saveError = ''; renderAll(); announce(message); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); return false; }
 }
 function handleAction(button) {
@@ -6699,6 +6716,14 @@ function handleAction(button) {
   const pair = unified.sections.dailyBias.cards[symbol];
   const originalRaw = lastRaw;
   const editable = () => !writeLocked() && !corruption && originalRaw === lastRaw && captureDataCurrent();
+  if (action === 'clear-plan-notes') {
+    const updates = biasDashboard.clearNoteUpdates(pair);
+    if (Object.keys(updates).length) {
+      openConfirmation({ kind: action, symbol, updates }, `清空 ${symbol} 看板文字？`,
+        '将清空本看板保守和激进方案中的偏见依据、权限说明及旧记录。偏见选项、交易权限和交易档案均保留。', '确认清空');
+    }
+    return;
+  }
   if (action === 'plan-edit') {
     biasDashboard.edit(symbol,pair,button.dataset.field,button.dataset.scheme,updates => savePlanUpdates(symbol,originalRaw,updates));
     return;
