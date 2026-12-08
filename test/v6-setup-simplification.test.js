@@ -89,7 +89,7 @@ test('Setup assets: CSS and bundle use the same new version to avoid stale Setup
   const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
   const cssVersion=html.match(/refinement\.css\?v=([^"\s]+)/)?.[1];
   const bundleVersion=html.match(/dist\/app\.bundle\.js\?v=([^"\s]+)/)?.[1];
-  assert.equal(cssVersion,'daily-bias-clear-notes-20261208');assert.equal(bundleVersion,cssVersion);
+  assert.equal(cssVersion,'daily-bias-clear-board-20261208');assert.equal(bundleVersion,cssVersion);
   assert.doesNotMatch(html,/选择 MTF PB、MTF BOF/);
   assert.ok(html.includes('历史档案 →'));assert.doesNotMatch(html,/今日机会记录/);
   assert.doesNotMatch(html,/选择 MTF PB 或 HTF BOF/);

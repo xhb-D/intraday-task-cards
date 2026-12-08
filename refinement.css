@@ -237,7 +237,7 @@
 
 /* Daily Bias preview */
 .db-board { display:grid; gap:.8rem; margin:.6rem 0; min-width:0 }
-.db-clear-notes { justify-self:end; min-height:32px; padding:4px 9px; border:1px solid var(--border-primary); border-radius:6px; background:var(--bg-surface-secondary); color:var(--text-secondary); font-size:12px }
+.db-clear-board { justify-self:end; min-height:32px; padding:4px 9px; border:1px solid var(--border-primary); border-radius:6px; background:var(--bg-surface-secondary); color:var(--text-secondary); font-size:12px }
 .db-field { display:grid; gap:5px }
 .db-field strong,.db-notes summary { font-size:13px }
 .db-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px }

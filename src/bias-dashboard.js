@@ -6,12 +6,15 @@ export const biasDashboard = (() => {
   const titles = {bias:'日内偏见',permission:'当前交易权限',notes:'整理旧记录'};
   const label = (plan,key) => key === 'bias' ? dashboardBiases[plan.bias] : plan.permission === 'range_edges' ? '待重新设置' : (plan.temporary ? '暂时' : '') + permissions[plan.permission];
   const noteTitles = {biasReason:'偏见依据',pauseNote:'暂停原因和恢复条件',revokeCondition:'临时权限撤销条件'};
-  const savedNoteFields = ['biasReason', 'pauseReason', 'resumeCondition', 'revokeCondition', 'basis', 'reviewCondition'];
-  function clearNoteUpdates(pair) {
+  const clearedPlanFields = {
+    bias: 'unset', permission: 'unset', temporary: false,
+    biasReason: '', pauseReason: '', resumeCondition: '', revokeCondition: '', basis: '', reviewCondition: ''
+  };
+  function clearPlanUpdates(pair) {
     const updates = {};
     for (const scheme of Object.keys(schemeNames)) {
-      const populated = savedNoteFields.filter(field => pair[scheme][field]);
-      if (populated.length) updates[scheme] = Object.fromEntries(populated.map(field => [field, '']));
+      const changes = Object.entries(clearedPlanFields).filter(([field, value]) => pair[scheme][field] !== value);
+      if (changes.length) updates[scheme] = Object.fromEntries(changes);
     }
     return updates;
   }
@@ -65,8 +68,8 @@ export const biasDashboard = (() => {
       ).join('');
       return rows ? `<section class="db-inline-plan" data-plan="${matching ? 'both' : scheme}"><b>${name}</b><dl>${rows}</dl></section>` : '';
     }).join('');
-    const hasSavedNotes = Object.keys(clearNoteUpdates(pair)).length > 0;
-    const clearButton = `<button class="db-clear-notes" type="button" data-action="clear-plan-notes" data-symbol="${symbol}" aria-label="清空 ${symbol} 看板文字"${hasSavedNotes ? '' : ' disabled'}>清空看板文字</button>`;
+    const canClear = Object.keys(clearPlanUpdates(pair)).length > 0;
+    const clearButton = `<button class="db-clear-board" type="button" data-action="clear-plan" data-symbol="${symbol}" aria-label="清空 ${symbol} 看板"${canClear ? '' : ' disabled'}>清空看板</button>`;
     return `<div class="db-board"><div class="db-states">${states(symbol,pair)}</div>${notes ? `<section class="db-inline-notes"><header><strong>旧记录 · 待归类</strong><button type="button" data-action="plan-edit" data-field="notes" data-scheme="both" data-symbol="${symbol}" aria-label="${symbol} 编辑依据与复核">整理</button></header>${notes}</section>` : ''}${clearButton}</div>`;
   }
   function edit(symbol,pair,key,selected,save) {
@@ -168,5 +171,5 @@ export const biasDashboard = (() => {
     if (!choices.length) body.textContent = '当前权限未放行此方向。';
     dialog.showModal();
   }
-  return {card,clearNoteUpdates,edit,selectDecision};
+  return {card,clearPlanUpdates,edit,selectDecision};
 })();
