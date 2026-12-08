@@ -1,10 +1,15 @@
 import { intradayV6 } from './intraday-v6/index.js';
 
 export const biasDashboard = (() => {
-  const {dashboardBiases,schemeNames,permissions,samePermission,executionChoices} = intradayV6;
+  const {dashboardBiases,schemeNames,permissions,samePermission,executionChoices,isPermissionAvailable} = intradayV6;
   const escape = value => String(value).replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const titles = {bias:'日内偏见',permission:'当前交易权限',notes:'整理旧记录'};
-  const label = (plan,key) => key === 'bias' ? dashboardBiases[plan.bias] : plan.permission === 'range_edges' ? '待重新设置' : (plan.temporary ? '暂时' : '') + permissions[plan.permission];
+  const currentValue = (plan,key) => key === 'permission' && !isPermissionAvailable(plan.bias,plan.permission) ? 'unset' : plan[key];
+  function label(plan,key) {
+    if (key === 'bias') return dashboardBiases[plan.bias];
+    if (currentValue(plan,key) !== plan.permission) return '待重新设置';
+    return (plan.temporary ? '暂时' : '') + permissions[plan.permission];
+  }
   const noteTitles = {biasReason:'偏见依据',pauseNote:'暂停原因和恢复条件',revokeCondition:'临时权限撤销条件'};
   const clearedPlanFields = {
     bias: 'unset', permission: 'unset', temporary: false,
@@ -43,7 +48,7 @@ export const biasDashboard = (() => {
     const plan = pair[scheme === 'both' ? 'conservative' : scheme];
     const caption = schemeNames[scheme] || '保守 · 激进一致';
     const status = label(plan,key);
-    return `<button class="db-chip" type="button" data-action="plan-edit" data-symbol="${symbol}" data-field="${key}" data-scheme="${scheme}" data-tone="${plan[key]}" aria-label="${symbol} ${titles[key]} ${caption} ${status}"><span>${status}</span>${scheme === 'both' ? '<small>保守 · 激进一致</small>' : ''}</button>` + noteText(pair,key,scheme);
+    return `<button class="db-chip" type="button" data-action="plan-edit" data-symbol="${symbol}" data-field="${key}" data-scheme="${scheme}" data-tone="${currentValue(plan,key)}" aria-label="${symbol} ${titles[key]} ${caption} ${status}"><span>${status}</span>${scheme === 'both' ? '<small>保守 · 激进一致</small>' : ''}</button>` + noteText(pair,key,scheme);
   }
   function columns(symbol,pair,keys) {
     const panels = Object.entries(schemeNames).map(([scheme,name]) => {
@@ -53,7 +58,7 @@ export const biasDashboard = (() => {
     return `<div class="db-columns">${panels.join('')}</div>`;
   }
   function states(symbol,pair) {
-    const merged = {bias:pair.conservative.bias === pair.aggressive.bias,permission:samePermission(pair)};
+    const merged = {bias:pair.conservative.bias === pair.aggressive.bias,permission:label(pair.conservative,'permission') === label(pair.aggressive,'permission')};
     const keys = ['bias','permission'];
     if (!merged.bias && !merged.permission) return columns(symbol,pair,keys);
     return keys.map(key => `<section class="db-field"><strong>${titles[key]}</strong>${merged[key] ? chip(symbol,pair,key,'both') : columns(symbol,pair,[key])}</section>`).join('');
@@ -116,9 +121,9 @@ export const biasDashboard = (() => {
       } else {
         const options = key === 'bias' ? dashboardBiases : permissions;
         for (const [value,title] of Object.entries(options)) {
-          if (value === 'range_edges') continue;
+          if (key === 'permission' && !isPermissionAvailable(plan.bias,value)) continue;
           const row = document.createElement('label'), radio = document.createElement('input');
-          radio.type = 'radio'; radio.name = key; radio.value = value; radio.checked = (plan[key] === 'range_edges' ? 'unset' : plan[key]) === value;
+          radio.type = 'radio'; radio.name = key; radio.value = value; radio.checked = currentValue(plan,key) === value;
           row.append(radio,title); group.append(row);
         }
         if (key === 'bias') {

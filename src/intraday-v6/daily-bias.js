@@ -48,12 +48,17 @@ export function upgradeBiasBoard(board) {
 export function permissionMatches(plan,direction) {
   return ['long','short'].includes(direction) && (plan.permission === 'range_edges' || plan.permission === direction + '_only');
 }
+export function isPermissionAvailable(bias, permission) {
+  return permission !== 'range_edges' || bias === 'neutral';
+}
 export function samePermission(pair) {
   return pair.aggressive.permission === pair.conservative.permission && pair.aggressive.temporary === pair.conservative.temporary;
 }
 export function executionChoices(pair,lock = null) {
-  return snapshotChoices(pair,lock).filter(({scheme}) =>
-    pair[scheme === 'both' ? 'conservative' : scheme].permission !== 'range_edges');
+  return snapshotChoices(pair,lock).filter(({scheme}) => {
+    const plan = pair[scheme === 'both' ? 'conservative' : scheme];
+    return isPermissionAvailable(plan.bias, plan.permission);
+  });
 }
 function snapshotChoices(pair,lock) {
   const same = samePermission(pair) && pair.conservative.bias === pair.aggressive.bias;

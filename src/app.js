@@ -275,7 +275,11 @@ function savePlanUpdates(symbol,originalRaw,updates,message = `${symbol} 已保�
   const candidate = copy(unified);
   const updatedAt = now();
   for (const [scheme,changes] of Object.entries(updates)) {
-    Object.assign(candidate.sections.dailyBias.cards[symbol][scheme],changes,{updatedAt});
+    const plan = candidate.sections.dailyBias.cards[symbol][scheme];
+    // A legacy permission that is already unavailable must not reactivate after a bias edit.
+    if (!intradayV6.isPermissionAvailable(plan.bias, plan.permission)) plan.permission = 'unset';
+    Object.assign(plan, changes, {updatedAt});
+    if (!intradayV6.isPermissionAvailable(plan.bias, plan.permission)) plan.permission = 'unset';
   }
   try {
     unified = saveUnified(candidate);

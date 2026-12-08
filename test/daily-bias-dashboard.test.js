@@ -64,7 +64,7 @@ for (const corrupt of ['{broken', 'bad plan', 'unknown version']) test('Corrupti
   const raw=corrupt==='{broken'?corrupt:JSON.stringify(active),storage=store(raw);
   assert.equal(loadBiasPreview(storage,true).source,'recovery-required');assert.equal(storage.getItem(UNIFIED_KEY),raw);
 });
-test('Historical range snapshots remain readable while current range settings require a manual replacement',()=>{
+test('Historical range snapshots with a directional bias remain readable while the current setting is unavailable',()=>{
   const plans=board().cards.GC, state=workspace();
   for(const plan of Object.values(plans)) plan.permission='range_edges';
   const historical={version:1,scheme:'both',direction:'long',plans:structuredClone(plans)};
@@ -76,6 +76,31 @@ test('Historical range snapshots remain readable while current range settings re
   assert.deepEqual(model.executionChoices(plans),[]);
   assert.throws(()=>model.decisionSnapshot(plans,'both','long'));
   assert.match(html('GC',plans),/待重新设置/);
+});
+test('Range permission is available only to a neutral plan and respects the direction lock', () => {
+  const plans = board().cards.GC;
+  Object.assign(plans.conservative, {bias:'neutral', permission:'range_edges'});
+  for (const bias of ['unset', 'bullish', 'bearish']) {
+    Object.assign(plans.aggressive, {bias, permission:'range_edges'});
+    assert.deepEqual(model.executionChoices(plans), [
+      {scheme:'conservative', direction:'long'}, {scheme:'conservative', direction:'short'}
+    ]);
+    assert.throws(() => model.decisionSnapshot(plans, 'aggressive', 'long'));
+    assert.match(html('GC', plans), /当前交易权限 保守 低多高空/);
+    assert.match(html('GC', plans), /当前交易权限 激进 待重新设置/);
+  }
+  plans.aggressive.bias = 'neutral';
+  assert.match(html('GC', plans), /当前交易权限 保守 · 激进一致 低多高空/);
+  assert.deepEqual(model.executionChoices(plans), [
+    {scheme:'both', direction:'long'}, {scheme:'both', direction:'short'}
+  ]);
+  assert.deepEqual(model.executionChoices(plans, 'short'), [{scheme:'both', direction:'short'}]);
+  const state = workspace();
+  const choice = model.decisionSnapshot(plans, 'both', 'short');
+  const record = model.chooseSetup(state, 'GC', 'spb', 1, choice).opportunity;
+  assert.equal(record.direction, 'short');
+  assert.deepEqual(record.dailyBiasAtRegistration, choice);
+  assert.doesNotThrow(() => makeEnvelope(state));
 });
 test('CL requires explicit choice; pending survives pause; history snapshots survive later edits',()=>{
   const plans=board().cards.CL, state=workspace();

@@ -2014,12 +2014,17 @@ function upgradeBiasBoard(board) {
 function permissionMatches(plan,direction) {
   return ['long','short'].includes(direction) && (plan.permission === 'range_edges' || plan.permission === direction + '_only');
 }
+function isPermissionAvailable(bias, permission) {
+  return permission !== 'range_edges' || bias === 'neutral';
+}
 function samePermission(pair) {
   return pair.aggressive.permission === pair.conservative.permission && pair.aggressive.temporary === pair.conservative.temporary;
 }
 function executionChoices(pair,lock = null) {
-  return snapshotChoices(pair,lock).filter(({scheme}) =>
-    pair[scheme === 'both' ? 'conservative' : scheme].permission !== 'range_edges');
+  return snapshotChoices(pair,lock).filter(({scheme}) => {
+    const plan = pair[scheme === 'both' ? 'conservative' : scheme];
+    return isPermissionAvailable(plan.bias, plan.permission);
+  });
 }
 function snapshotChoices(pair,lock) {
   const same = samePermission(pair) && pair.conservative.bias === pair.aggressive.bias;
@@ -2042,7 +2047,7 @@ function validateDecision(snapshot) {
   check(snapshotChoices(snapshot.plans).some(item => item.scheme === snapshot.scheme && item.direction === snapshot.direction));
 }
 
-return {schemeNames,dashboardBiases,permissions,validPlan,createBiasBoard,validateBiasBoard,upgradeBiasBoard,permissionMatches,samePermission,executionChoices,decisionSnapshot,validateDecision};
+return {schemeNames,dashboardBiases,permissions,validPlan,createBiasBoard,validateBiasBoard,upgradeBiasBoard,permissionMatches,isPermissionAvailable,samePermission,executionChoices,decisionSnapshot,validateDecision};
 })();
 v6Modules["src/intraday-v6/validation.js"] = (() => {
 const { assertExpectationChain, legacyCaptureProjection } = v6Modules["src/intraday-v6/expectations.js"];
@@ -2504,9 +2509,9 @@ const { isSetupAllowed, createWorkspace, changeBias, changeStructure, changeDire
 const { assertV6State, singleRecordV5View } = v6Modules["src/intraday-v6/validation.js"];
 const { activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, archivedRecords } = v6Modules["src/intraday-v6/queries.js"];
 const { migrateV5ToV6 } = v6Modules["src/intraday-v6/migration.js"];
-const { createBiasBoard, upgradeBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission } = v6Modules["src/intraday-v6/daily-bias.js"];
+const { createBiasBoard, upgradeBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission, isPermissionAvailable } = v6Modules["src/intraday-v6/daily-bias.js"];
 // Production facade keeps frozen M1 module scopes and the legacy migration scope separate.
-const intradayV6 = Object.freeze({ createBiasBoard, upgradeBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission, switchBofManagement, currentManagement, manualDecisionTimeline, archivedRecords, singleRecordV5View, entryExpectation, expectationHistory, currentHoldingExpectation, holdingExpectationHistory, expectationTimingLabel, manualDecisionReview, HOLDING_EXPECTATION_STATES, EXPECTATION_LIMIT, isSetupAllowed, createWorkspace, assertV6State, changeBias, changeStructure, changeDirection, chooseSetup, setOpportunityStage, markEntered, endOpportunity, markTradeExited, markAllTradesExited, deleteRecord, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb, recordEntryExpectation, correctEntryExpectation, updateHoldingExpectation, activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, migrateV5ToV6 });
+const intradayV6 = Object.freeze({ createBiasBoard, upgradeBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission, isPermissionAvailable, switchBofManagement, currentManagement, manualDecisionTimeline, archivedRecords, singleRecordV5View, entryExpectation, expectationHistory, currentHoldingExpectation, holdingExpectationHistory, expectationTimingLabel, manualDecisionReview, HOLDING_EXPECTATION_STATES, EXPECTATION_LIMIT, isSetupAllowed, createWorkspace, assertV6State, changeBias, changeStructure, changeDirection, chooseSetup, setOpportunityStage, markEntered, endOpportunity, markTradeExited, markAllTradesExited, deleteRecord, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb, recordEntryExpectation, correctEntryExpectation, updateHoldingExpectation, activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, migrateV5ToV6 });
 
 return {intradayV6};
 })();
@@ -2929,10 +2934,15 @@ function commitUnified(storage, state, { preImport = false, expectedRaw } = {}) 
 
 
 const biasDashboard = (() => {
-  const {dashboardBiases,schemeNames,permissions,samePermission,executionChoices} = intradayV6;
+  const {dashboardBiases,schemeNames,permissions,samePermission,executionChoices,isPermissionAvailable} = intradayV6;
   const escape = value => String(value).replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const titles = {bias:'日内偏见',permission:'当前交易权限',notes:'整理旧记录'};
-  const label = (plan,key) => key === 'bias' ? dashboardBiases[plan.bias] : plan.permission === 'range_edges' ? '待重新设置' : (plan.temporary ? '暂时' : '') + permissions[plan.permission];
+  const currentValue = (plan,key) => key === 'permission' && !isPermissionAvailable(plan.bias,plan.permission) ? 'unset' : plan[key];
+  function label(plan,key) {
+    if (key === 'bias') return dashboardBiases[plan.bias];
+    if (currentValue(plan,key) !== plan.permission) return '待重新设置';
+    return (plan.temporary ? '暂时' : '') + permissions[plan.permission];
+  }
   const noteTitles = {biasReason:'偏见依据',pauseNote:'暂停原因和恢复条件',revokeCondition:'临时权限撤销条件'};
   const clearedPlanFields = {
     bias: 'unset', permission: 'unset', temporary: false,
@@ -2971,7 +2981,7 @@ const biasDashboard = (() => {
     const plan = pair[scheme === 'both' ? 'conservative' : scheme];
     const caption = schemeNames[scheme] || '保守 · 激进一致';
     const status = label(plan,key);
-    return `<button class="db-chip" type="button" data-action="plan-edit" data-symbol="${symbol}" data-field="${key}" data-scheme="${scheme}" data-tone="${plan[key]}" aria-label="${symbol} ${titles[key]} ${caption} ${status}"><span>${status}</span>${scheme === 'both' ? '<small>保守 · 激进一致</small>' : ''}</button>` + noteText(pair,key,scheme);
+    return `<button class="db-chip" type="button" data-action="plan-edit" data-symbol="${symbol}" data-field="${key}" data-scheme="${scheme}" data-tone="${currentValue(plan,key)}" aria-label="${symbol} ${titles[key]} ${caption} ${status}"><span>${status}</span>${scheme === 'both' ? '<small>保守 · 激进一致</small>' : ''}</button>` + noteText(pair,key,scheme);
   }
   function columns(symbol,pair,keys) {
     const panels = Object.entries(schemeNames).map(([scheme,name]) => {
@@ -2981,7 +2991,7 @@ const biasDashboard = (() => {
     return `<div class="db-columns">${panels.join('')}</div>`;
   }
   function states(symbol,pair) {
-    const merged = {bias:pair.conservative.bias === pair.aggressive.bias,permission:samePermission(pair)};
+    const merged = {bias:pair.conservative.bias === pair.aggressive.bias,permission:label(pair.conservative,'permission') === label(pair.aggressive,'permission')};
     const keys = ['bias','permission'];
     if (!merged.bias && !merged.permission) return columns(symbol,pair,keys);
     return keys.map(key => `<section class="db-field"><strong>${titles[key]}</strong>${merged[key] ? chip(symbol,pair,key,'both') : columns(symbol,pair,[key])}</section>`).join('');
@@ -3044,9 +3054,9 @@ const biasDashboard = (() => {
       } else {
         const options = key === 'bias' ? dashboardBiases : permissions;
         for (const [value,title] of Object.entries(options)) {
-          if (value === 'range_edges') continue;
+          if (key === 'permission' && !isPermissionAvailable(plan.bias,value)) continue;
           const row = document.createElement('label'), radio = document.createElement('input');
-          radio.type = 'radio'; radio.name = key; radio.value = value; radio.checked = (plan[key] === 'range_edges' ? 'unset' : plan[key]) === value;
+          radio.type = 'radio'; radio.name = key; radio.value = value; radio.checked = currentValue(plan,key) === value;
           row.append(radio,title); group.append(row);
         }
         if (key === 'bias') {
@@ -6676,7 +6686,11 @@ function savePlanUpdates(symbol,originalRaw,updates,message = `${symbol} 已保�
   const candidate = copy(unified);
   const updatedAt = now();
   for (const [scheme,changes] of Object.entries(updates)) {
-    Object.assign(candidate.sections.dailyBias.cards[symbol][scheme],changes,{updatedAt});
+    const plan = candidate.sections.dailyBias.cards[symbol][scheme];
+    // A legacy permission that is already unavailable must not reactivate after a bias edit.
+    if (!intradayV6.isPermissionAvailable(plan.bias, plan.permission)) plan.permission = 'unset';
+    Object.assign(plan, changes, {updatedAt});
+    if (!intradayV6.isPermissionAvailable(plan.bias, plan.permission)) plan.permission = 'unset';
   }
   try {
     unified = saveUnified(candidate);
