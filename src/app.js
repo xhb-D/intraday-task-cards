@@ -1,3 +1,4 @@
+import { reviewModel, mountReview } from './review.js';
 import { biasDashboard } from './bias-dashboard.js';
 import { loadBiasPreview, withBiasBoard } from './capture-unified.js';
 import { renderHistoryArchive, assertArchiveRetention } from './history-archive.js';
@@ -10,7 +11,7 @@ import { makeEnvelope, exportMarkdown, dateKey, timeText, fullTime, captureRecor
 import { renderBannerVisibility, renderTextBanner } from './banner.js';
 import { reportDiagnostic } from './diagnostics.js';
 import { externalConflictPolicy } from './conflict.js';
-import { loadCommodityPreferences, preserveScrollPosition, saveCommodityPreferences, setCommodityHidden, setCommodityManagerExpanded, toggleCardCollapsed, visibleCommoditySymbols } from './ui-preferences.js';
+import { COMMODITY_PREFERENCES_KEY, loadCommodityPreferences, preserveScrollPosition, saveCommodityPreferences, setCommodityHidden, setCommodityManagerExpanded, toggleCardCollapsed, visibleCommoditySymbols } from './ui-preferences.js';
 import { initRiskDashboard } from './risk-dashboard.js';
 import { initRiskManagerView } from './risk-manager-view.js';
 import { initAppearance } from './appearance.js';
@@ -18,7 +19,7 @@ import { applyRoute, normalizeRoute } from './router.js';
 import { UNIFIED_KEY, CHIME_LEGACY_RECOVERY_MESSAGE, commitUnified, continueLegacyChimeRecovery, importSummary, loadUnified, makeUnified, normalizeImport, parseBackupRaw } from './capture-unified.js';
 import { clockLabel } from './natural-chime/time.js';
 import { createOutputAdapter } from './natural-chime/output.js';
-import { createCoordinator } from './natural-chime/coordinator.js';
+import { CHIME_RUN_KEY, createCoordinator } from './natural-chime/coordinator.js';
 import { createScheduler } from './natural-chime/scheduler.js';
 import { initChimeView } from './natural-chime/view.js';
 import { readChimeExecutionPreference, createChimeModeSwitch, verifyBrowserQuiescent, CHIME_EXECUTION_MODE_KEY } from './natural-chime/release-mode.js';
@@ -63,6 +64,40 @@ let chimeCoordinator = null;
 let chimeScheduler = null;
 let chimeStatusMessage = '';
 let chimeExecution = null;
+const reviewEnabled = document.body?.dataset?.review === 'v01';
+let reviewView = null;
+const blankReview = reviewModel.initial();
+const readReview = () => unified?.sections.review || blankReview;
+function reviewRows(includeHidden = false) {
+  const hidden=commodityPreferences.hiddenSymbols;
+  return reviewModel.symbols.map(symbol=>{
+    const held = intradayV6.activeTradesForSymbol(state,symbol).length > 0;
+    return {symbol,...reviewModel.status(readReview().cards[symbol],held)};
+  }).filter(r=>includeHidden || r.lock || !hidden.includes(r.symbol));
+}
+function saveReview(review) {
+  if (pending || corruption || writeLocked() || !captureDataCurrent()) return false;
+  try {
+    const candidate = copy(unified);
+    candidate.sections.review=review;
+    unified=saveUnified(candidate,{},'review_commit');
+    lastRaw=JSON.stringify(unified); state.lastSavedAt=unified.savedAt; saveError='';
+    renderAll(); return true;
+  } catch(error) { saveError=error.code || 'StorageUnavailable'; storageStatus(); return false; }
+}
+
+// Preserve the existing clock and its saved settings. Only one timer can own output.
+function reviewBlocker() {
+  if (nativeChimeDevMode) return '请先在自然周期报时中切回浏览器模式，再启用复核提醒。';
+  if (chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy) return '报时方式正在变化，请刷新后检查。';
+  try {
+    const intent = JSON.parse(storage.getItem(CHIME_RUN_KEY) || 'null');
+    if (intent && intent.intent !== 'paused') return '请先暂停自然周期报时，再开启复核提醒。';
+  } catch { return '无法确认自然周期报时状态，复核提醒已暂停。'; }
+  return '';
+}
+const reviewOwnsClock = () => Boolean(reviewView && readReview().enabled && !reviewBlocker());
+
 try { storage = globalThis.localStorage; } catch (_) { storage = null; }
 const chimeExecutionPreference = readChimeExecutionPreference(storage, globalThis.location?.search || '');
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
@@ -196,13 +231,13 @@ function submitInitialStop(form) {
   stopEditors.delete(id);
   if (result.changed) mutate(`${opportunity.symbol} Initial Stop 已记录`, opportunity.symbol, id); else renderAll();
 }
-function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
+function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, review:reviewView?.card(symbol), plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
 function renderCommodityDashboard() {
-  const hiddenSymbols = commodityPreferences.hiddenSymbols;
+  const hiddenSymbols = commodityPreferences.hiddenSymbols.filter(s=>!reviewEnabled || !reviewRows(true).find(r=>r.symbol===s).lock);
   const expanded = hiddenSymbols.length > 0 && commodityPreferences.managerExpanded;
   const managerLabel = expanded ? '收起隐藏商品列表' : '展开隐藏商品列表';
-  const hiddenRows = expanded ? `<div class="commodity-dashboard-list">${hiddenSymbols.map(symbol => `<div class="commodity-dashboard-row"><strong>${symbol}</strong><span>已隐藏，状态仍保留</span><button type="button" data-action="restore-card" data-symbol="${symbol}">恢复显示</button></div>`).join('')}</div>` : '';
-  commodityDashboardEl.innerHTML = `<div class="commodity-dashboard-summary"><h2 id="commodity-dashboard-title">商品看板</h2><div class="commodity-dashboard-actions"><span>已隐藏商品 ${hiddenSymbols.length}</span>${hiddenSymbols.length ? `<button type="button" data-action="toggle-commodity-manager" aria-expanded="${expanded}" aria-controls="hidden-commodities" aria-label="${managerLabel}">${expanded ? '收起' : '展开'}</button>` : ''}</div></div>`;
+  const hiddenRows = expanded ? `<div class="commodity-dashboard-list">${hiddenSymbols.map(symbol => `<div class="commodity-dashboard-row"><strong>${symbol}</strong><span>已隐藏，暂停复核提醒</span><button type="button" data-action="restore-card" data-symbol="${symbol}">恢复显示</button></div>`).join('')}</div>` : '';
+  commodityDashboardEl.innerHTML = `<div class="commodity-dashboard-summary"><h2 id="commodity-dashboard-title">商品看板</h2><div class="commodity-dashboard-actions"><span>已隐藏商品 ${hiddenSymbols.length}${reviewEnabled && hiddenSymbols.length ? ' · '+hiddenSymbols.join(' / ') : ''}</span>${hiddenSymbols.length ? `<button type="button" data-action="toggle-commodity-manager" aria-expanded="${expanded}" aria-controls="hidden-commodities" aria-label="${managerLabel}">${expanded ? '收起' : '展开'}</button>` : ''}</div></div>`;
   hiddenCommoditiesEl.hidden = !expanded;
   hiddenCommoditiesEl.innerHTML = expanded ? `<h3 id="hidden-commodities-title">已隐藏的商品（${hiddenSymbols.length}）</h3>${hiddenRows}` : '';
 }
@@ -216,7 +251,13 @@ function renderChime() {
   const chime = unified?.sections?.chime; if (!chime || !chimeView) return;
   const enabledSlots = chime.slots.filter(slot => slot.enabled).length;
   const eligibleSlots = chime.slots.filter(slot => slot.enabled && !slot.paused).length;
-  chimeView.render(chime, { ...(chimeExecution?.getStatus() || chimeCoordinator?.getStatus() || {}), modeSwitch: chimeModeSwitch?.getStatus(), preferenceInvalid: chimeExecutionPreference.invalid, enabledSlots, eligibleSlots }, { locked: writeLocked() || corruption || chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy, clockText: clockLabel(now()), messageText: chimeStatusMessage });
+  const exclusive = reviewOwnsClock();
+  if (reviewEnabled) {
+    document.querySelector('#home-top-region').hidden = exclusive;
+    document.querySelector('#review-exclusive').hidden = !exclusive;
+    document.querySelector('#review-host').inert = writeLocked() || corruption;
+  }
+  chimeView.render(chime, { ...(chimeExecution?.getStatus() || chimeCoordinator?.getStatus() || {}), modeSwitch: chimeModeSwitch?.getStatus(), preferenceInvalid: chimeExecutionPreference.invalid, enabledSlots, eligibleSlots }, { locked: exclusive || writeLocked() || corruption || chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy, clockText: clockLabel(now()), messageText: chimeStatusMessage });
 }
 function persistChime(next, changedSlotId = null) {
   if (!unified || writeLocked() || corruption) return false;
@@ -227,7 +268,7 @@ function persistChime(next, changedSlotId = null) {
     chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); renderChime(); return false; }
 }
-function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
+function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = reviewEnabled ? reviewRows().map(r=>r.symbol) : visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); reviewView?.refresh(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
 function openConfirmation(action, title, message, confirm, warning = '') {
   if (pending) return;
   pending = { ...action, revision: state.revision, storageRaw: lastRaw }; document.querySelector('#dialog-title').textContent = title; document.querySelector('#dialog-message').textContent = message; document.querySelector('#dialog-confirm').textContent = confirm; document.querySelector('#dialog-confirm').disabled = writeLocked() && action.kind !== 'ignore-legacy-chime';
@@ -292,6 +333,7 @@ function handleAction(button) {
     expectationPanel?.open(opportunityId, action === 'expectation-update' ? 'update' : action === 'expectation-history' ? 'history' : 'entry', button); return;
   }
   if (action === 'hide-card') {
+    if (reviewEnabled && reviewRows(true).find(r=>r.symbol===symbol).lock) return;
     commodityPreferences = setCommodityManagerExpanded(setCommodityHidden(commodityPreferences, symbol, true, ORDER), true, ORDER); saveCommodityPreferences(storage, commodityPreferences, ORDER); renderAll();
     commodityDashboardEl.querySelector('[data-action="toggle-commodity-manager"]')?.focus({ preventScroll: true }); announce(`${symbol} 已隐藏；状态与记录保持不变`); return;
   }
@@ -376,6 +418,7 @@ async function startChime() {
   chimeCoordinator.setAudioUnlocked(unlocked.ok && chimeOutput.audioUnlocked);
   if (!unlocked.ok) { chimeStatusMessage = unlocked.reason; renderChime(); announce(unlocked.reason); return; }
   const permission = await chimeOutput.requestNotificationPermission(unified.sections.chime);
+  if (reviewOwnsClock() || !chimeDataCurrent()) return;
   const result = await chimeCoordinator.start();
   chimeStatusMessage = result.ok ? (permission.message || '') : result.message;
   if (result.ok) announce(permission.message || '自然周期报时已启动'); else announce(result.message);
@@ -438,7 +481,7 @@ chimeExecution = createChimeExecutionBackend({
 chimeOutput = createOutputAdapter();
 let hadChimeLeadership = false;
 chimeCoordinator = createCoordinator({
-  isDataCurrent: chimeDataCurrent,
+  isDataCurrent: () => !reviewOwnsClock() && chimeDataCurrent(),
   isAudioUnlocked: () => chimeOutput.audioUnlocked,
   onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
 });
@@ -472,6 +515,18 @@ chimeView = initChimeView({
   mode: chimeExecution.mode, onModeChange: next => { void chimeModeSwitch.switchMode(next); }, getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
   onStart: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); }, onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); }, onPreview: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
 });
+if (reviewEnabled) {
+  reviewView=mountReview({storage,read:readReview,save:saveReview,current:chimeDataCurrent,blocker:reviewBlocker,
+    host:document.querySelector('#review-host'),cards:cardsEl,rows:reviewRows,escape:escapeHtml});
+  window.addEventListener('storage',event=>{
+    if (event.key === COMMODITY_PREFERENCES_KEY) {
+      commodityPreferences=loadCommodityPreferences(storage,ORDER); renderAll();
+    }
+    if ([UNIFIED_KEY,CHIME_RUN_KEY,CHIME_EXECUTION_MODE_KEY].includes(event.key)) {
+      reviewView.refresh(); renderChime();
+    }
+  });
+}
 appearanceView = initAppearance(document.querySelector('#appearance-select'), { getItem: () => unified?.preferences?.appearance }, document.documentElement, nextAppearance => {
   if (!unified || writeLocked() || corruption) return false;
   const candidate = copy(unified); candidate.preferences.appearance = nextAppearance;

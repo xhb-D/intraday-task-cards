@@ -2608,7 +2608,219 @@ function captureMigrationMessage(error) {
 
 
 
+const reviewModel = (() => {
+  const symbols = ['CL','ES','GC'];
+  const minute = 60000;
+  const exact = (obj, keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
+    Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj,k));
+  function initial() {
+    const cards = Object.fromEntries(symbols.map(s => [s,{focus:false,pending:false,reason:'',condition:'',level:''}]));
+    return {version:1,enabled:false,sound:true,cards};
+  }
+  function validate(r) {
+    if (!(exact(r,['version','enabled','sound','cards']) && r.version === 1 &&
+        typeof r.enabled === 'boolean' && typeof r.sound === 'boolean' && exact(r.cards,symbols) &&
+        Object.values(r.cards).every(c => exact(c,['focus','pending','reason','condition','level']) &&
+          typeof c.focus === 'boolean' && typeof c.pending === 'boolean' &&
+          ['reason','condition','level'].every(k => typeof c[k] === 'string' && c[k].length <= (k === 'level' ? 48 : 120)))))
+      throw new Error('复核设置格式无效');
+    return r;
+  }
+  function status(card, held) {
+    const lock = [held && '有持仓',card.pending && '入场挂单待成交'].filter(Boolean).join('、');
+    return {lock,period:lock || card.focus ? 5 : 30};
+  }
+  function next(rows, now) {
+    return rows.length ? nextBoundary(Math.min(...rows.map(r=>r.period)),now) : null;
+  }
+  function due(rows, at) {
+    const names = rows.filter(r => at % (r.period*minute) === 0).map(r=>r.symbol);
+    if (!names.length) return null;
+    const full = at % (30*minute) === 0;
+    return {at,full,names,text:names.join('、') + (full ? '  ·  30M 完整复核正式偏见及权限' : '  ·  5M 复核动能与当前任务')};
+  }
+  // A delayed callback consumes at most one boundary. A skipped interval is never replayed.
+  function advance(rows, target, now) {
+    const stale = target !== null && now - target > 3000;
+    return {stale,event:target !== null && now >= target && !stale ? due(rows,target) : null,next:next(rows,now)};
+  }
+  // Keep the boundary stamp inside the same exclusive lock as audio dispatch, even on tab handover.
+  async function once({locks,storage,at,allowed,play}) {
+    if (!locks?.request) throw new Error('浏览器无法协调多页声音，已保留页面提示');
+    const key = 'trading-control-center:review:last-chime:v1';
+    return locks.request(CHIME_LOCK_NAME,{mode:'exclusive',ifAvailable:true},async lock=>{
+      if (!lock || !allowed() || Number(storage.getItem(key)) >= at) return false;
+      storage.setItem(key,String(at));
+      if (storage.getItem(key) !== String(at) || !allowed()) return false;
+      await play();
+      return true;
+    });
+  }
+  return {symbols,initial,validate,status,next,due,advance,once};
+})();
+
+function mountReview({storage,read,save,current,blocker,host,cards,rows,escape}) {
+  const model = reviewModel;
+  const audio = createOutputAdapter();
+  const time = t => clockLabel(t,undefined,false);
+  let target = null, previous = Date.now(), timeout, active = false, hiddenAt = null;
+  const $ = selector => document.querySelector(selector);
+  host.innerHTML = `<section class="rv-bar" aria-label="复核提醒设置">
+    <div class="rv-line"><div class="rv-title"><strong>复核提醒</strong>
+    <button type="button" id="rv-on" role="switch" aria-label="全局复核提醒" aria-checked="false">关闭</button>
+    <span id="rv-state"></span></div>
+    <div class="rv-tools"><span>北京时间 <time id="rv-clock"></time></span>
+    <button type="button" id="rv-sound" aria-pressed="true">声音开</button>
+    <button type="button" id="rv-test">试听</button></div></div>
+    <div class="rv-foot">开启后取代自然周期报时，休市时请关闭。持仓和挂单均为人工登记，未连接券商或实时行情。</div>
+    <div id="rv-audio" role="status" hidden></div></section>`;
+  const message = $('#rv-message'), problem = $('#rv-warning');
+  const show = (el,value) => { el.textContent = value; el.parentElement.hidden = !value; };
+  const warn = value => show(problem,value);
+  const soundStatus = value => { $('#rv-audio').textContent=value; $('#rv-audio').hidden=!value; };
+  for (const el of [message,problem]) el.nextElementSibling.onclick = () => show(el,'');
+  function card(symbol) {
+    const c = read().cards[symbol];
+    const {period,lock} = rows(true).find(r=>r.symbol===symbol);
+    const focus = period === 5;
+    const note = focus ? c.reason : c.condition;
+    return `<section class="rv-card" aria-label="${symbol} 关注设置" data-period="${period}">
+      <div class="rv-line"><div role="group" class="rv-seg" aria-label="${symbol} 关注状态">
+      <button type="button" data-rv="high" aria-pressed="${focus}">重点关注</button>
+      <button type="button" data-rv="low" aria-pressed="${!focus}" ${lock?'disabled':''}>低关注</button></div>
+      <div class="rv-next"><b>${period}M</b> 下次复核 <time data-rv-time="${period}">${time(nextBoundary(period))}</time></div></div>
+      <button class="rv-edit" type="button" data-rv="edit"><span>${focus?'关注原因':'转重点条件'}</span><strong>${escape([c.level,note].filter(Boolean).join(' · ') || '填写关键价位或条件')}</strong><span>编辑</span></button>
+      <div class="rv-lock"><label><input type="checkbox" data-rv-pending ${c.pending?'checked':''}> 有待成交入场挂单</label>
+      <span>${lock ? escape(lock)+' · 锁定重点' : '人工登记'}</span></div></section>`;
+  }
+  function paint(now) {
+    const p = read(), list = rows();
+    const on = p.enabled;
+    $('#rv-clock').textContent = clockLabel(now);
+    for (const el of cards.querySelectorAll('[data-rv-time]')) el.textContent=time(nextBoundary(Number(el.dataset.rvTime),now));
+    $('#rv-on').setAttribute('aria-checked',String(on));
+    $('#rv-on').textContent=on?'开启':'关闭';
+    $('#rv-sound').setAttribute('aria-pressed',String(p.sound));
+    $('#rv-sound').textContent=p.sound?'声音开':'静音';
+    $('#rv-test').textContent=on && p.sound && !audio.audioUnlocked ? '启用声音并试听' : '试听';
+    const first = model.next(list,now);
+    const blocked = on && (!current() ? '本页已停报，请核对存档并刷新。' : blocker());
+    $('#rv-state').textContent = blocked ? blocked : !on?'仅显示复核时间':!list.length?'无可见品种':time(first)+' · '+model.due(list,first).names.join('、')+
+      (on && p.sound && !audio.audioUnlocked?' · 本页声音待启用':'');
+  }
+  async function unlock(test=false) {
+    const result = await audio.unlock();
+    if (!result.ok) { soundStatus(result.reason); return; }
+    soundStatus('');
+    if (test) {
+      const sample = await audio.preview({voiceEnabled:false});
+      soundStatus(sample.sound.ok?'试听完成，定时声音设置未改变。':sample.sound.reason);
+    }
+    paint(Date.now());
+  }
+  async function deliver(event) {
+    show(message,time(event.at)+'  '+event.text);
+    if (!read().sound) return;
+    if (!audio.audioUnlocked) { soundStatus('本页音频未解锁，请点击「启用声音并试听」。'); return; }
+    const allowed = () => current() && !blocker() && read().enabled && read().sound && audio.audioUnlocked &&
+      Date.now() >= event.at && Date.now()-event.at <= 3000;
+    try {
+      await model.once({locks:navigator.locks,storage,at:event.at,allowed,play:async()=>{
+        const output = await audio.announce('main',event.at,0,{voiceEnabled:false,notifyEnabled:false},clockLabel,allowed);
+        if (!output.sound.ok) soundStatus(output.sound.reason);
+      }});
+    } catch (err) { soundStatus('声音未能确认，请人工复核。'+err.message); }
+  }
+  function tick() {
+    clearTimeout(timeout);
+    const now = Date.now(), p=read(), list=rows();
+    if (now < previous || (active && now-previous > 15000)) {
+      if (active) warn('系统时钟变化或页面曾中断，可能漏报。请人工复核，已重新对时。');
+      if (now < previous) target=null;
+    }
+    previous=now;
+    active = p.enabled && list.length>0 && current() && !blocker();
+    if (active) {
+      const step = model.advance(list,target,now);
+      target=step.next;
+      if (step.stale) {
+        show(message,'');
+        warn('复核提醒延迟超过 3 秒，已跳过过期报时。请人工核对 '+list.map(r=>r.symbol).join('、')+' 的偏见及权限。');
+      }
+      if (step.event) void deliver(step.event);
+    } else {
+      target=null; show(message,'');
+    }
+    paint(now);
+    timeout=setTimeout(tick,Math.max(1,Math.min(1000-now%1000,target===null?1000:target-now)));
+  }
+  function refresh() {
+    if (!read().enabled || !read().sound || !current() || blocker()) {
+      if (audio.context) audio.stop();
+      soundStatus('');
+    }
+    tick();
+  }
+  function change(fn) {
+    const next=structuredClone(read());
+    fn(next);
+    if (!save(model.validate(next))) { warn('本次修改未保存，请检查上方存档提示并重新核对。'); return false; }
+    return true;
+  }
+  $('#rv-on').onclick=()=>{
+    if (!read().enabled && blocker()) { warn(blocker()); return; }
+    warn('');
+    if (change(p=>{p.enabled=!p.enabled;}) && read().enabled && read().sound) void unlock();
+  };
+  $('#rv-sound').onclick=()=>{
+    if (change(p=>{p.sound=!p.sound;}) && read().sound) void unlock();
+  };
+  $('#rv-test').onclick=()=>{ if (blocker()) warn(blocker()); else void unlock(true); };
+  const editor=$('#rv-dialog'), form=editor.querySelector('form');
+  cards.addEventListener('click',e=>{
+    const b=e.target.closest('button[data-rv]');
+    if (!b || b.disabled || !current()) return;
+    const symbol=b.closest('article').dataset.symbol, c=read().cards[symbol];
+    if (b.dataset.rv==='edit') {
+      form.dataset.symbol=symbol;
+      $('#rv-edit-title').textContent=symbol+' · 关键价位与关注条件';
+      for (const k of ['level','reason','condition']) form.elements[k].value=c[k];
+      editor.showModal();
+    } else {
+      const focus=b.dataset.rv==='high';
+      if (!focus && rows(true).find(r=>r.symbol===symbol).lock) return;
+      if (c.focus!==focus) change(p=>{p.cards[symbol].focus=focus;});
+    }
+  });
+  cards.addEventListener('change',e=>{
+    if (!e.target.matches('[data-rv-pending]')) return;
+    const symbol=e.target.closest('article').dataset.symbol;
+    if (!change(p=>{p.cards[symbol].pending=e.target.checked;})) e.target.checked=read().cards[symbol].pending;
+  });
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if (change(p=>{ for(const k of ['level','reason','condition']) p.cards[form.dataset.symbol][k]=form.elements[k].value.trim(); })) editor.close();
+    else $('#rv-form-error').hidden=false;
+  };
+  editor.onclose=()=>{ $('#rv-form-error').hidden=true; };
+  $('#rv-cancel').onclick=()=>editor.close();
+  document.addEventListener('visibilitychange',()=>{
+    if (document.hidden) hiddenAt=Date.now();
+    else {
+      if (hiddenAt!==null && read().enabled) warn('已从后台返回，浏览器可能限制报时。请检查最近的复核时点。');
+      hiddenAt=null;
+    }
+    tick();
+  });
+  window.addEventListener('pageshow',e=>{if(e.persisted && read().enabled) warn('页面已恢复，请核对最近的复核时点。');tick();});
+  window.addEventListener('pagehide',()=>{clearTimeout(timeout);if(audio.context) audio.stop();});
+  return {card,refresh};
+}
+
+
+
 const UNIFIED_KEY = 'trading-control-center:v1';
+const PRE_REVIEW_KEY = 'trading-control-center:v1:before-review';
 const PRE_IMPORT_KEY = 'trading-control-center:v1:pre-import';
 const PRE_UPGRADE_KEY = 'trading-control-center:v1:pre-upgrade';
 const LEGACY_RISK_KEY = 'trading-risk-manager:v1';
@@ -2725,9 +2937,11 @@ function withBiasBoard(value, demo = false) {
 function validateUnified(value) {
   if (value?.schemaVersion === 3) {
     validateEnvelopeHeader(value,3);
-    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias'],'sections');
+    const extra = Object.hasOwn(value.sections,'review');
+    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias',...(extra?['review']:[])],'sections');
+    if (extra) reviewModel.validate(value.sections.review);
     intradayV6.validateBiasBoard(value.sections.dailyBias);
-    const {dailyBias,...sections} = value.sections;
+    const {dailyBias,review,...sections} = value.sections;
     return validateUnified({...value,schemaVersion:2,sections});
   }
   validateEnvelopeHeader(value, 2);
@@ -2855,7 +3069,7 @@ function importSummary(kind, state, migration = { migrated: false }) {
   const records = state.sections.intraday.state.records?.length || 0;
   const accounts = state.sections.riskManager.accounts?.length || 0;
   const migrated = kind === 'unified' && migration.migrated ? `；旧版数据：V${migration.migration?.fromVersion ?? 5}；将升级为：V6` : '';
-  return kind === 'unified' ? `将替换状态卡（${cards} 张、${records} 条记录）、风险管理器（${accounts} 个账户）及外观偏好${migrated}。` : `将只替换风险管理器（${accounts} 个账户）；状态卡和外观保持不变。`;
+  return kind === 'unified' ? `将替换关注和复核设置、状态卡（${cards} 张、${records} 条记录）、风险管理器（${accounts} 个账户）及外观偏好${migrated}。` : `将只替换风险管理器（${accounts} 个账户）；状态卡和外观保持不变。`;
 }
 
 function loadUnified(storage, { migratedAt = Date.now(), preview = false } = {}) {
@@ -2903,6 +3117,11 @@ function commitUnified(storage, state, { preImport = false, expectedRaw } = {}) 
   let prior;
   try { prior = storage.getItem(UNIFIED_KEY); } catch (cause) { throw Object.assign(new Error('读取统一存档失败'), { code: 'STORAGE_READ_FAILED', cause }); }
   if (expectedRaw !== undefined && prior !== expectedRaw) throw Object.assign(new Error('导入确认期间存档已被其他页面修改'), { code: 'REVISION_CONFLICT' });
+  // Old clients validate an exact list of sections. Preserve the pre-review archive once.
+  if (state.sections.review && prior && !JSON.parse(prior).sections?.review && storage.getItem(PRE_REVIEW_KEY) === null) {
+    storage.setItem(PRE_REVIEW_KEY,prior);
+    if (storage.getItem(PRE_REVIEW_KEY) !== prior) throw Object.assign(new Error('复核功能升级前快照回读失败'), {code:'PRE_UPGRADE_SNAPSHOT_FAILED'});
+  }
   if (preImport) {
     try { storage.setItem(PRE_IMPORT_KEY, prior ?? ''); } catch (cause) { throw Object.assign(new Error('导入前快照写入失败'), { code: 'PRE_IMPORT_SNAPSHOT_FAILED', cause }); }
     try { if (storage.getItem(PRE_IMPORT_KEY) !== (prior ?? '')) throw new Error('导入前快照回读失败'); } catch (cause) { throw Object.assign(new Error('导入前快照回读失败'), { code: 'PRE_IMPORT_SNAPSHOT_FAILED', cause }); }
@@ -3143,7 +3362,7 @@ const captureUi = (() => {
   function renderTrade(record, editors) {
     return `<section class="trade-row task state-position" id="${domId(record.id)}" data-record-id="${escape(record.id)}"><div class="trade-heading"><strong class="state-title" tabindex="-1">${setupLabel(record.type)}</strong><span>${DIRECTIONS[record.direction]} · 持仓中</span></div><div class="trade-layout"><div class="trade-main"><p class="trade-time">HTML 入场：${timeText(record.enteredAt)}</p>${renderStop(record,editors)}${renderExpectationSummary(record)}${action(record.symbol,'trade-exit','该笔已退出',record.id,null,'trade-exit')}</div><aside class="trade-reference">${renderHoldingReference(record,'position')}</aside></div></section>`;
   }
-  function renderCard(state, symbol, { collapsed = true, stopEditors = new Map(), plans = null } = {}) {
+  function renderCard(state, symbol, { collapsed = true, stopEditors = new Map(), review = "", plans = null } = {}) {
     const card = state.cards[symbol], trades = intradayV6.activeTradesForSymbol(state,symbol), opportunity = intradayV6.activeOpportunityForSymbol(state,symbol), direction = intradayV6.effectiveDirectionForSymbol(state,symbol);
     const locked = trades.length > 0 || opportunity !== null;
     const structure = card.structure3m;
@@ -3161,7 +3380,7 @@ const captureUi = (() => {
     const setups = `<div class="segment setup-segment" role="group" aria-label="${symbol} 新交易机会">${Object.keys(CREATABLE_SETUPS).map(k => option(symbol,'setup',k,setupLabel(k),opportunity?.type===k,plans ? intradayV6.executionChoices(plans,locked ? direction : null).length === 0 : !intradayV6.isSetupAllowed(direction,card.structure3m,k))).join('')}</div>`;
     const entrySignal = '<div class="entry-signal readonly" aria-label="入场信号"><span class="entry-signal-label">入场信号</span><span class="entry-signal-lines"><span>均线一侧·BB收窄·气泡攻击&amp;吸收·流动性·信号K</span><span>原方向拒绝+新方向位移（COC）+价格接受（震荡）</span></span></div>';
     const pending = opportunity ? `<section class="pending-task task state-${status}" id="${domId(opportunity.id)}" data-record-id="${escape(opportunity.id)}"><div class="pending-heading"><strong class="state-title" tabindex="-1">${STAGES[status]}</strong><span>${setupLabel(opportunity.type)}${plans ? ' · ' + DIRECTIONS[opportunity.direction] : ''}</span></div>${renderHoldingReference(opportunity,status)}<div class="stage-row" role="group" aria-label="${symbol} 注意力阶段">${['wait','signal'].map(stage => `<button class="stage${stage===status ? ' selected' : ''}" data-action="stage" data-symbol="${symbol}" data-opportunity-id="${escape(opportunity.id)}" data-value="${stage}" type="button" aria-pressed="${stage===status}">${STAGES[stage]}</button>`).join('')}</div>${entrySignal}${renderExpectationSummary(opportunity)}${action(symbol,'entry',`${symbol} 已入场`,opportunity.id,null,'entry' + (status==='signal' ? ' hot' : ''))}<div class="lifecycle">${action(symbol,'end','机会失效',opportunity.id,'invalid','ending')}${action(symbol,'end','放弃机会',opportunity.id,'canceled','ending')}</div></section>` : '<p class="opportunity-empty">选择 Setup 即登记新机会</p>';
-    return `<article class="card capture-card state-${trades.length ? 'position' : status}${collapsed ? ' is-collapsed' : ''}" data-symbol="${symbol}"><header class="card-head"><h2 class="symbol">${symbol}</h2><div class="card-head-actions">${action(symbol,'hide-card','隐藏',null,null,'card-hide')}<span class="tf">3M</span></div></header>${background}${toggle}${holdings}<section class="new-opportunity"${collapsed ? ' hidden' : ''}><h3 tabindex="-1">新交易机会</h3>${setups}${pending}</section></article>`;
+    return `<article class="card capture-card state-${trades.length ? 'position' : status}${collapsed ? ' is-collapsed' : ''}" data-symbol="${symbol}"><header class="card-head"><h2 class="symbol">${symbol}</h2><div class="card-head-actions">${action(symbol,'hide-card','隐藏',null,null,'card-hide')}<span class="tf">3M</span></div></header>${review}${background}${toggle}${holdings}<section class="new-opportunity"${collapsed ? ' hidden' : ''}><h3 tabindex="-1">新交易机会</h3>${setups}${pending}</section></article>`;
   }
   return Object.freeze({ renderCard, domId });
 })();
@@ -6474,6 +6693,40 @@ let chimeCoordinator = null;
 let chimeScheduler = null;
 let chimeStatusMessage = '';
 let chimeExecution = null;
+const reviewEnabled = document.body?.dataset?.review === 'v01';
+let reviewView = null;
+const blankReview = reviewModel.initial();
+const readReview = () => unified?.sections.review || blankReview;
+function reviewRows(includeHidden = false) {
+  const hidden=commodityPreferences.hiddenSymbols;
+  return reviewModel.symbols.map(symbol=>{
+    const held = intradayV6.activeTradesForSymbol(state,symbol).length > 0;
+    return {symbol,...reviewModel.status(readReview().cards[symbol],held)};
+  }).filter(r=>includeHidden || r.lock || !hidden.includes(r.symbol));
+}
+function saveReview(review) {
+  if (pending || corruption || writeLocked() || !captureDataCurrent()) return false;
+  try {
+    const candidate = copy(unified);
+    candidate.sections.review=review;
+    unified=saveUnified(candidate,{},'review_commit');
+    lastRaw=JSON.stringify(unified); state.lastSavedAt=unified.savedAt; saveError='';
+    renderAll(); return true;
+  } catch(error) { saveError=error.code || 'StorageUnavailable'; storageStatus(); return false; }
+}
+
+// Preserve the existing clock and its saved settings. Only one timer can own output.
+function reviewBlocker() {
+  if (nativeChimeDevMode) return '请先在自然周期报时中切回浏览器模式，再启用复核提醒。';
+  if (chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy) return '报时方式正在变化，请刷新后检查。';
+  try {
+    const intent = JSON.parse(storage.getItem(CHIME_RUN_KEY) || 'null');
+    if (intent && intent.intent !== 'paused') return '请先暂停自然周期报时，再开启复核提醒。';
+  } catch { return '无法确认自然周期报时状态，复核提醒已暂停。'; }
+  return '';
+}
+const reviewOwnsClock = () => Boolean(reviewView && readReview().enabled && !reviewBlocker());
+
 try { storage = globalThis.localStorage; } catch (_) { storage = null; }
 const chimeExecutionPreference = readChimeExecutionPreference(storage, globalThis.location?.search || '');
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
@@ -6607,13 +6860,13 @@ function submitInitialStop(form) {
   stopEditors.delete(id);
   if (result.changed) mutate(`${opportunity.symbol} Initial Stop 已记录`, opportunity.symbol, id); else renderAll();
 }
-function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
+function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, review:reviewView?.card(symbol), plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
 function renderCommodityDashboard() {
-  const hiddenSymbols = commodityPreferences.hiddenSymbols;
+  const hiddenSymbols = commodityPreferences.hiddenSymbols.filter(s=>!reviewEnabled || !reviewRows(true).find(r=>r.symbol===s).lock);
   const expanded = hiddenSymbols.length > 0 && commodityPreferences.managerExpanded;
   const managerLabel = expanded ? '收起隐藏商品列表' : '展开隐藏商品列表';
-  const hiddenRows = expanded ? `<div class="commodity-dashboard-list">${hiddenSymbols.map(symbol => `<div class="commodity-dashboard-row"><strong>${symbol}</strong><span>已隐藏，状态仍保留</span><button type="button" data-action="restore-card" data-symbol="${symbol}">恢复显示</button></div>`).join('')}</div>` : '';
-  commodityDashboardEl.innerHTML = `<div class="commodity-dashboard-summary"><h2 id="commodity-dashboard-title">商品看板</h2><div class="commodity-dashboard-actions"><span>已隐藏商品 ${hiddenSymbols.length}</span>${hiddenSymbols.length ? `<button type="button" data-action="toggle-commodity-manager" aria-expanded="${expanded}" aria-controls="hidden-commodities" aria-label="${managerLabel}">${expanded ? '收起' : '展开'}</button>` : ''}</div></div>`;
+  const hiddenRows = expanded ? `<div class="commodity-dashboard-list">${hiddenSymbols.map(symbol => `<div class="commodity-dashboard-row"><strong>${symbol}</strong><span>已隐藏，暂停复核提醒</span><button type="button" data-action="restore-card" data-symbol="${symbol}">恢复显示</button></div>`).join('')}</div>` : '';
+  commodityDashboardEl.innerHTML = `<div class="commodity-dashboard-summary"><h2 id="commodity-dashboard-title">商品看板</h2><div class="commodity-dashboard-actions"><span>已隐藏商品 ${hiddenSymbols.length}${reviewEnabled && hiddenSymbols.length ? ' · '+hiddenSymbols.join(' / ') : ''}</span>${hiddenSymbols.length ? `<button type="button" data-action="toggle-commodity-manager" aria-expanded="${expanded}" aria-controls="hidden-commodities" aria-label="${managerLabel}">${expanded ? '收起' : '展开'}</button>` : ''}</div></div>`;
   hiddenCommoditiesEl.hidden = !expanded;
   hiddenCommoditiesEl.innerHTML = expanded ? `<h3 id="hidden-commodities-title">已隐藏的商品（${hiddenSymbols.length}）</h3>${hiddenRows}` : '';
 }
@@ -6627,7 +6880,13 @@ function renderChime() {
   const chime = unified?.sections?.chime; if (!chime || !chimeView) return;
   const enabledSlots = chime.slots.filter(slot => slot.enabled).length;
   const eligibleSlots = chime.slots.filter(slot => slot.enabled && !slot.paused).length;
-  chimeView.render(chime, { ...(chimeExecution?.getStatus() || chimeCoordinator?.getStatus() || {}), modeSwitch: chimeModeSwitch?.getStatus(), preferenceInvalid: chimeExecutionPreference.invalid, enabledSlots, eligibleSlots }, { locked: writeLocked() || corruption || chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy, clockText: clockLabel(now()), messageText: chimeStatusMessage });
+  const exclusive = reviewOwnsClock();
+  if (reviewEnabled) {
+    document.querySelector('#home-top-region').hidden = exclusive;
+    document.querySelector('#review-exclusive').hidden = !exclusive;
+    document.querySelector('#review-host').inert = writeLocked() || corruption;
+  }
+  chimeView.render(chime, { ...(chimeExecution?.getStatus() || chimeCoordinator?.getStatus() || {}), modeSwitch: chimeModeSwitch?.getStatus(), preferenceInvalid: chimeExecutionPreference.invalid, enabledSlots, eligibleSlots }, { locked: exclusive || writeLocked() || corruption || chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy, clockText: clockLabel(now()), messageText: chimeStatusMessage });
 }
 function persistChime(next, changedSlotId = null) {
   if (!unified || writeLocked() || corruption) return false;
@@ -6638,7 +6897,7 @@ function persistChime(next, changedSlotId = null) {
     chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); renderChime(); return false; }
 }
-function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
+function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = reviewEnabled ? reviewRows().map(r=>r.symbol) : visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); reviewView?.refresh(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
 function openConfirmation(action, title, message, confirm, warning = '') {
   if (pending) return;
   pending = { ...action, revision: state.revision, storageRaw: lastRaw }; document.querySelector('#dialog-title').textContent = title; document.querySelector('#dialog-message').textContent = message; document.querySelector('#dialog-confirm').textContent = confirm; document.querySelector('#dialog-confirm').disabled = writeLocked() && action.kind !== 'ignore-legacy-chime';
@@ -6703,6 +6962,7 @@ function handleAction(button) {
     expectationPanel?.open(opportunityId, action === 'expectation-update' ? 'update' : action === 'expectation-history' ? 'history' : 'entry', button); return;
   }
   if (action === 'hide-card') {
+    if (reviewEnabled && reviewRows(true).find(r=>r.symbol===symbol).lock) return;
     commodityPreferences = setCommodityManagerExpanded(setCommodityHidden(commodityPreferences, symbol, true, ORDER), true, ORDER); saveCommodityPreferences(storage, commodityPreferences, ORDER); renderAll();
     commodityDashboardEl.querySelector('[data-action="toggle-commodity-manager"]')?.focus({ preventScroll: true }); announce(`${symbol} 已隐藏；状态与记录保持不变`); return;
   }
@@ -6787,6 +7047,7 @@ async function startChime() {
   chimeCoordinator.setAudioUnlocked(unlocked.ok && chimeOutput.audioUnlocked);
   if (!unlocked.ok) { chimeStatusMessage = unlocked.reason; renderChime(); announce(unlocked.reason); return; }
   const permission = await chimeOutput.requestNotificationPermission(unified.sections.chime);
+  if (reviewOwnsClock() || !chimeDataCurrent()) return;
   const result = await chimeCoordinator.start();
   chimeStatusMessage = result.ok ? (permission.message || '') : result.message;
   if (result.ok) announce(permission.message || '自然周期报时已启动'); else announce(result.message);
@@ -6849,7 +7110,7 @@ chimeExecution = createChimeExecutionBackend({
 chimeOutput = createOutputAdapter();
 let hadChimeLeadership = false;
 chimeCoordinator = createCoordinator({
-  isDataCurrent: chimeDataCurrent,
+  isDataCurrent: () => !reviewOwnsClock() && chimeDataCurrent(),
   isAudioUnlocked: () => chimeOutput.audioUnlocked,
   onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
 });
@@ -6883,6 +7144,18 @@ chimeView = initChimeView({
   mode: chimeExecution.mode, onModeChange: next => { void chimeModeSwitch.switchMode(next); }, getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
   onStart: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); }, onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); }, onPreview: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
 });
+if (reviewEnabled) {
+  reviewView=mountReview({storage,read:readReview,save:saveReview,current:chimeDataCurrent,blocker:reviewBlocker,
+    host:document.querySelector('#review-host'),cards:cardsEl,rows:reviewRows,escape:escapeHtml});
+  window.addEventListener('storage',event=>{
+    if (event.key === COMMODITY_PREFERENCES_KEY) {
+      commodityPreferences=loadCommodityPreferences(storage,ORDER); renderAll();
+    }
+    if ([UNIFIED_KEY,CHIME_RUN_KEY,CHIME_EXECUTION_MODE_KEY].includes(event.key)) {
+      reviewView.refresh(); renderChime();
+    }
+  });
+}
 appearanceView = initAppearance(document.querySelector('#appearance-select'), { getItem: () => unified?.preferences?.appearance }, document.documentElement, nextAppearance => {
   if (!unified || writeLocked() || corruption) return false;
   const candidate = copy(unified); candidate.preferences.appearance = nextAppearance;

@@ -1,3 +1,4 @@
+import { reviewModel } from './review.js';
 import { copy } from './model.js';
 import { intradayV6 } from './intraday-v6/index.js';
 import { makeEnvelope, migrateEnvelope, validateEnvelope, MAX_FILE_BYTES } from './capture-persistence.js';
@@ -6,6 +7,7 @@ import { migrateState, RISK_MANAGER_SCHEMA_VERSION } from './risk-manager/migrat
 import { CHIME_LEGACY_KEY, defaultChime, migrateLegacyChime, validateChime } from './natural-chime/model.js';
 
 export const UNIFIED_KEY = 'trading-control-center:v1';
+export const PRE_REVIEW_KEY = 'trading-control-center:v1:before-review';
 export const PRE_IMPORT_KEY = 'trading-control-center:v1:pre-import';
 export const PRE_UPGRADE_KEY = 'trading-control-center:v1:pre-upgrade';
 export const LEGACY_RISK_KEY = 'trading-risk-manager:v1';
@@ -122,9 +124,11 @@ export function withBiasBoard(value, demo = false) {
 export function validateUnified(value) {
   if (value?.schemaVersion === 3) {
     validateEnvelopeHeader(value,3);
-    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias'],'sections');
+    const extra = Object.hasOwn(value.sections,'review');
+    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias',...(extra?['review']:[])],'sections');
+    if (extra) reviewModel.validate(value.sections.review);
     intradayV6.validateBiasBoard(value.sections.dailyBias);
-    const {dailyBias,...sections} = value.sections;
+    const {dailyBias,review,...sections} = value.sections;
     return validateUnified({...value,schemaVersion:2,sections});
   }
   validateEnvelopeHeader(value, 2);
@@ -252,7 +256,7 @@ export function importSummary(kind, state, migration = { migrated: false }) {
   const records = state.sections.intraday.state.records?.length || 0;
   const accounts = state.sections.riskManager.accounts?.length || 0;
   const migrated = kind === 'unified' && migration.migrated ? `；旧版数据：V${migration.migration?.fromVersion ?? 5}；将升级为：V6` : '';
-  return kind === 'unified' ? `将替换状态卡（${cards} 张、${records} 条记录）、风险管理器（${accounts} 个账户）及外观偏好${migrated}。` : `将只替换风险管理器（${accounts} 个账户）；状态卡和外观保持不变。`;
+  return kind === 'unified' ? `将替换关注和复核设置、状态卡（${cards} 张、${records} 条记录）、风险管理器（${accounts} 个账户）及外观偏好${migrated}。` : `将只替换风险管理器（${accounts} 个账户）；状态卡和外观保持不变。`;
 }
 
 export function loadUnified(storage, { migratedAt = Date.now(), preview = false } = {}) {
@@ -300,6 +304,11 @@ export function commitUnified(storage, state, { preImport = false, expectedRaw }
   let prior;
   try { prior = storage.getItem(UNIFIED_KEY); } catch (cause) { throw Object.assign(new Error('读取统一存档失败'), { code: 'STORAGE_READ_FAILED', cause }); }
   if (expectedRaw !== undefined && prior !== expectedRaw) throw Object.assign(new Error('导入确认期间存档已被其他页面修改'), { code: 'REVISION_CONFLICT' });
+  // Old clients validate an exact list of sections. Preserve the pre-review archive once.
+  if (state.sections.review && prior && !JSON.parse(prior).sections?.review && storage.getItem(PRE_REVIEW_KEY) === null) {
+    storage.setItem(PRE_REVIEW_KEY,prior);
+    if (storage.getItem(PRE_REVIEW_KEY) !== prior) throw Object.assign(new Error('复核功能升级前快照回读失败'), {code:'PRE_UPGRADE_SNAPSHOT_FAILED'});
+  }
   if (preImport) {
     try { storage.setItem(PRE_IMPORT_KEY, prior ?? ''); } catch (cause) { throw Object.assign(new Error('导入前快照写入失败'), { code: 'PRE_IMPORT_SNAPSHOT_FAILED', cause }); }
     try { if (storage.getItem(PRE_IMPORT_KEY) !== (prior ?? '')) throw new Error('导入前快照回读失败'); } catch (cause) { throw Object.assign(new Error('导入前快照回读失败'), { code: 'PRE_IMPORT_SNAPSHOT_FAILED', cause }); }
