@@ -103,7 +103,7 @@ const chimeExecutionPreference = readChimeExecutionPreference(storage, globalThi
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
 let chimeModeSwitch = null;
 let chimeModeChangedExternally = false;
-let audioStateListenerAttached = false;
+let observedAudioContext = null;
 commodityPreferences = loadCommodityPreferences(storage, ORDER);
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -403,14 +403,26 @@ function handleCommodityDashboardAction(button) {
 function download(text, filename, type) { const url = URL.createObjectURL(new Blob([text], { type })); const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); setTimeout(() => URL.revokeObjectURL(url), 30000); }
 
 function attachAudioStateListener() {
-  if (audioStateListenerAttached) return;
   const context = chimeOutput?.context;
-  if (!context) return;
+  if (!context || observedAudioContext === context) return;
   const update = () => chimeCoordinator?.setAudioUnlocked(chimeOutput.audioUnlocked);
   if (context.addEventListener) context.addEventListener('statechange', update);
   else context.onstatechange = update;
-  audioStateListenerAttached = true;
+  observedAudioContext = context;
 }
+async function resumeActiveClock(event) {
+  if (document.hidden || event.isTrusted === false) return;
+  if (event.target?.closest?.('[data-chime-action], #rv-on, #rv-test, #rv-sound')) return;
+  if (reviewOwnsClock()) { reviewView.resume(); return; }
+  if (!chimeOutput || chimeOutput.audioUnlocked || chimeCoordinator.getStatus().runIntent !== 'running' || !chimeDataCurrent()) return;
+  const result = await chimeOutput.unlock();
+  attachAudioStateListener();
+  if (chimeCoordinator.getStatus().runIntent !== 'running' || reviewOwnsClock() || !chimeDataCurrent()) return;
+  chimeStatusMessage = result.ok ? '' : result.reason;
+  chimeCoordinator.setAudioUnlocked(chimeOutput.audioUnlocked);
+}
+window.addEventListener('click', resumeActiveClock, true);
+
 async function startChime() {
   if (writeLocked() || corruption || !unified) return;
   const unlocked = await chimeOutput.unlock();
@@ -486,7 +498,12 @@ chimeCoordinator = createCoordinator({
   onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
 });
 chimeScheduler = createScheduler({ coordinator: chimeCoordinator, output: chimeOutput, getChime: () => unified?.sections?.chime, onStatus: message => { chimeStatusMessage = message; renderChime(); } });
-    if (chimeExecutionPreference.startRequired) pauseChime();
+    // Consume the mode-switch guard once. A later reload must not pause every running tab.
+    if (chimeExecutionPreference.startRequired && !chimeExecutionPreference.invalid && pauseChime()?.ok) {
+      try {
+        storage.setItem(CHIME_EXECUTION_MODE_KEY, JSON.stringify({ ...chimeExecutionPreference, startRequired:false }));
+      } catch { chimeStatusMessage = '无法保存报时方式，刷新后请检查报时状态。'; }
+    }
     return { mode: 'browser', getStatus: () => chimeCoordinator.getStatus(), start: startChime, pause: pauseChime, preview: previewChime, stopForSwitch: () => { chimeOutput.stop(); chimeCoordinator.setAudioUnlocked(false); chimeScheduler.stop(); } };
   },
   createNative: () => createNativeHelperBackend({
@@ -503,6 +520,10 @@ chimeModeSwitch = createChimeModeSwitch({
 });
 window.addEventListener('storage', event => {
   if (event.key !== CHIME_EXECUTION_MODE_KEY) return;
+  if (event.newValue && chimeExecution.mode === 'browser') {
+    const nextMode = readChimeExecutionPreference(storage);
+    if (nextMode.mode === 'browser' && !nextMode.startRequired) return;
+  }
   if (chimeExecution.mode === 'browser') { chimeOutput?.stop(); chimeCoordinator?.invalidate('本机模式已在另一页面改变；当前页已停止报时。'); chimeScheduler?.stop(); }
   chimeView?.showMessage('本机报时模式已改变；请重载当前页面后操作。');
   // Do not let an old tab subsequently START/preview its stale engine.

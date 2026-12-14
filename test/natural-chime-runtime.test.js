@@ -18,6 +18,10 @@ function makeClock(startAt = 0) {
     clearTimeout(id) { timeouts.delete(id); },
     setInterval(fn, delay = 0) { const id = nextId++; intervals.set(id, { fn, delay }); return id; },
     clearInterval(id) { intervals.delete(id); },
+    watchdogAt(target) {
+      now = target;
+      for (const timer of intervals.values()) if (timer.delay === 10000) timer.fn();
+    },
     async advanceTo(target) {
       now = target; let guard = 0;
       while (guard++ < 100) {
@@ -214,4 +218,68 @@ test('Scheduler omits past early reminders, drops late main events, and isolates
   isolated.listener({ leader: false, runIntent: 'running', audioUnlocked: true, visible: true });
   assert.equal(isolated.clock.timeoutCount(), 0, 'leader loss cancels all pending events');
   isolated.scheduler.destroy();
+});
+
+for (const kind of ['early', 'main']) test('Watchdog and focus before a queued '+kind+' timer preserve exactly one output', async () => {
+  const target = BEIJING_MIDNIGHT + 300000 - (kind === 'early' ? 30000 : 0);
+  const h = schedulerHarness(target - 10000);
+  h.clock.watchdogAt(target + 120);
+  h.scheduler.update();
+  await h.clock.advanceTo(target + 130);
+  h.scheduler.update();
+  await h.clock.advanceTo(target + 140);
+  assert.deepEqual(h.announced.map(a => a[0]), [kind]);
+  h.scheduler.destroy();
+});
+
+test('An expired early reminder does not fire ahead of a fresh main boundary after sleep', async () => {
+  const target = BEIJING_MIDNIGHT + 300000;
+  const h = schedulerHarness(target - 32000);
+  await h.clock.advanceTo(target - 300);
+  assert.equal(h.announced.length, 0);
+  await h.clock.advanceTo(target);
+  assert.deepEqual(h.announced.map(a => a[0]), ['main']);
+  h.scheduler.destroy();
+});
+
+test('A main boundary consumes a simultaneous early reminder from a different slot', async () => {
+  const target = BEIJING_MIDNIGHT + 300000;
+  const h = schedulerHarness(target - 10000);
+  const config = defaultChime();
+  Object.assign(config.slots[1], {enabled:true, preset:'3', earlySeconds:60});
+  h.setChime(config); h.scheduler.update();
+  h.clock.watchdogAt(target);
+  await h.clock.advanceTo(target);
+  await h.clock.advanceTo(target + 10);
+  assert.deepEqual(h.announced.map(a => a[0]), ['main']);
+  h.scheduler.destroy();
+});
+
+test('Rearming while output permission is pending neither repeats a chime nor overrides pause', async () => {
+  for (const pause of [false,true]) {
+    const target = BEIJING_MIDNIGHT + 300000;
+    const clock = makeClock(target - 1000);
+    const chime = defaultChime();
+    let resolve, count = 0;
+    const pending = new Promise(done=>{resolve=done});
+    const coordinator = {
+      getStatus:()=>({leader:true,runIntent:'running',audioUnlocked:true,visible:true}),
+      subscribe:()=>()=>{},canOutput:()=>pending
+    };
+    const output={async announce(){
+      count++;
+      return {sound:{ok:true},speech:{},notification:{}};
+    }};
+    const scheduler=createScheduler({coordinator,output,getChime:()=>chime,timings:clock});
+    scheduler.update();
+    const waiting=clock.advanceTo(target);
+    clock.watchdogAt(target+10);
+    chime.slots[0].paused=pause;
+    scheduler.update();
+    resolve(true);
+    await waiting;
+    await clock.advanceTo(target+30);
+    assert.equal(count,pause?0:1);
+    scheduler.destroy();
+  }
 });

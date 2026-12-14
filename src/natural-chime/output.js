@@ -1,14 +1,21 @@
 export function createOutputAdapter(environment = globalThis) {
   let context = null;
   const activeOscillators = new Set();
+  let activeSpeech = null;
   const AudioContextCtor = environment.AudioContext || environment.webkitAudioContext;
 
   async function unlock() {
     if (!AudioContextCtor) return { ok: false, reason: '当前浏览器不支持 Web Audio。' };
     try {
-      if (!context) context = new AudioContextCtor();
-      if (context.state !== 'running') await context.resume();
-      if (context.state !== 'running') return { ok: false, reason: '浏览器音频仍未解锁；请再次点击开始报时。' };
+      if (!context || context.state === 'closed') context = new AudioContextCtor();
+      if (context.state !== 'running') {
+        // Autoplay restrictions can leave resume() pending until the next gesture.
+        let timer;
+        try {
+          await Promise.race([context.resume(), new Promise(resolve => { timer = setTimeout(resolve, 1200); })]);
+        } finally { clearTimeout(timer); }
+      }
+      if (context.state !== 'running') return { ok: false, reason: '浏览器暂未允许声音，请点击试听。' };
       return { ok: true };
     } catch (error) { return { ok: false, reason: `音频解锁失败：${error?.message || '浏览器拒绝播放'}` }; }
   }
@@ -50,7 +57,10 @@ export function createOutputAdapter(environment = globalThis) {
     const voice = selected || voices.find(item => item.lang?.toLowerCase() === 'zh-cn') || voices.find(item => item.lang?.toLowerCase().startsWith('zh-'));
     if (!voice) return { status: 'unavailable', message: '未找到中文语音；提示音仍可播放。' };
     try {
-      synth.cancel(); const utterance = new Utterance(text); utterance.lang = voice.lang || 'zh-CN'; utterance.voice = voice; utterance.rate = 0.95; synth.speak(utterance); return { status: 'ok' };
+      synth.cancel(); const utterance = new Utterance(text); utterance.lang = voice.lang || 'zh-CN'; utterance.voice = voice; utterance.rate = 0.95;
+      utterance.onend = utterance.onerror = () => { if (activeSpeech === utterance) activeSpeech = null; };
+      activeSpeech = utterance;
+      synth.speak(utterance); return { status: 'ok' };
     } catch { return { status: 'error', message: '语音播放失败；提示音仍可播放。' }; }
   }
 
@@ -87,7 +97,11 @@ export function createOutputAdapter(environment = globalThis) {
   function stop() {
     for (const oscillator of activeOscillators) { try { oscillator.stop(); } catch {} }
     activeOscillators.clear();
-    try { environment.speechSynthesis?.cancel?.(); } catch {}
+    // The review and natural timers share the browser speech queue.
+    if (activeSpeech) {
+      activeSpeech = null;
+      try { environment.speechSynthesis?.cancel?.(); } catch {}
+    }
   }
 
   return { unlock, requestNotificationPermission, announce, preview, stop, get audioUnlocked() { return context?.state === 'running'; }, get context() { return context; } };

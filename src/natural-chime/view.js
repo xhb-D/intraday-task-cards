@@ -35,7 +35,7 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
   const modeSelect = document.createElement('select'); modeSelect.dataset.chimeExecutionMode = 'true'; modeSelect.setAttribute('aria-label', '本机报时方式');
   for (const [value, text] of [['browser', '浏览器报时'], ['native', '后台助手报时']]) { const option = node('option', '', text); option.value = value; modeSelect.appendChild(option); }
   modeSelect.value = mode;
-  const modeHint = node('p', 'chime-message', mode === 'browser' ? '浏览器后台不保证持续报时。启用后台助手前请先完成安装和本机 HTTPS 设置。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
+  const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
   modeSelect.addEventListener('change', () => { const next = modeSelect.value; modeSelect.value = mode; onModeChange?.(next); });
   const setupButton = makeButton('安装和连接说明', 'setup');
   const setupHelp = node('p', 'chime-message', '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
@@ -194,12 +194,19 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
   }
 
   function applyRuntime(status, messageText = '') {
+    const inactive = status.eligibleSlots === 0
+      ? (status.enabledSlots === 0 ? '请先在报时设置中启用周期。' : '所有周期均已暂停，请点周期旁的 ▶ 恢复。') : '';
     if (mode === 'native') {
       const connectionText = NATIVE_STATUS_LABELS[status.connectionState || 'DISCONNECTED'] || '状态未知';
       const runtimeText = NATIVE_STATUS_LABELS[status.runtimeState || 'UNKNOWN'] || '状态未知';
       const configText = NATIVE_STATUS_LABELS[status.configState || 'UNKNOWN'] || '状态未知';
       runtimeStatus.textContent = `后台助手 · ${connectionText} · 协议 ${status.protocolVersion || '?'} · ${runtimeText} · ${configText}`;
       const messages = [];
+      if (inactive) {
+        messages.push(inactive);
+        if (status.configState === 'IN_SYNC' && status.runtimeState === 'RUNNING')
+          runtimeStatus.textContent = '后台助手已启动 · 暂无可报时周期';
+      }
       if (status.message) messages.push(status.message);
       if (status.connectionState !== 'CONNECTED') messages.push('当前后台运行状态未知；不会自动切换浏览器报时。');
       if (status.configState === 'MISMATCH') messages.push(status.runtimeState === 'RUNNING' ? '后台助手正在按另一份已应用配置运行；点击开始报时将同步当前网页配置并继续。' : '网页与助手配置不同；点击开始报时同步。');
@@ -211,7 +218,7 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
       if (currentChime?.selectedVoiceURI && !(getVoices?.() || []).some(v => v.voiceURI === currentChime.selectedVoiceURI)) messages.push('已保存的声音在后台助手中不可用，当前使用中文默认声音。');
       message.textContent = messages.join(' '); message.hidden = !message.textContent;
       const unavailable = status.connectionState !== 'CONNECTED' || status.busy;
-      startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
+      startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid || inactive);
       pauseButton.disabled = Boolean(status.locked || unavailable || status.runtimeState !== 'RUNNING');
       previewButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
       runtimeStatus.dataset.kind = messages.length ? 'error' : 'normal';
@@ -221,15 +228,15 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
     let statusText;
     if (messageText) statusText = messageText;
     else if (status?.coordinationError) statusText = status.coordinationError;
+    else if (inactive) statusText = (runIntent === 'running' ? '' : '全局已暂停 · ') + inactive;
     else if (runIntent !== 'running') statusText = '全局已暂停';
-    else if (status?.eligibleSlots === 0) statusText = status?.enabledSlots === 0 ? '没有启用的周期' : '所有周期均已暂停';
     else if (status?.leader) statusText = '当前页面负责报时';
     else if (status?.leaderId && status.leaderId !== status.selfId) statusText = '由其他页面负责报时';
     else if (!status?.visible) statusText = '当前没有可用报时页面';
-    else if (!status?.audioUnlocked) statusText = '报时已启动；本页面需点击后解锁音频';
+    else if (!status?.audioUnlocked) statusText = '声音未启用，请点击页面恢复报时';
     else statusText = '等待可见页面接管';
     runtimeStatus.textContent = statusText;
-    startButton.disabled = Boolean(status?.locked || !status?.visible);
+    startButton.disabled = Boolean(status?.locked || !status?.visible || inactive);
     pauseButton.disabled = Boolean(status?.locked || runIntent !== 'running');
     previewButton.disabled = Boolean(status?.locked || !status?.visible);
     message.textContent = status?.message || '';

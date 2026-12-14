@@ -332,3 +332,25 @@ for(const mode of ['browser','native'])test(`Compact Chime ${mode}: original con
     assert.equal(summary.children.at(-1).className,'chime-period-footer');view.destroy();
   }finally{globalThis.document=priorDocument;}
 });
+
+for (const mode of ['native','browser']) test('All paused cycles show a recovery action in '+mode+' mode',()=>{
+  const priorDocument = globalThis.document;
+  globalThis.document = { createElement: tag => new FakeElement(tag) };
+  try {
+    const summaryHost=new FakeElement(), settingsHost=new FakeElement();
+    const view=initChimeView({summaryHost,settingsHost,mode,getVoices:()=>[]});
+    const chime=defaultChime();
+    chime.slots[0].paused=true;
+    const status={connectionState:'CONNECTED',runtimeState:'RUNNING',configState:'IN_SYNC',runIntent:'running',visible:true,leader:true,enabledSlots:1,eligibleSlots:0};
+    view.render(chime,status);
+    const button=find(summaryHost,el=>el.dataset.chimeAction==='start');
+    const runtime=find(summaryHost,el=>el.dataset.chimeRuntime==='true');
+    const detail=find(summaryHost,el=>el.dataset.chimeMessage==='true');
+    assert.equal(button.disabled,true);
+    assert.match(runtime.textContent+detail.textContent,/▶ 恢复/);
+    assert.doesNotMatch(runtime.textContent,/报时中|当前页面负责报时/);
+    view.render(defaultChime(),{...status,eligibleSlots:1});
+    assert.equal(button.disabled,false);
+    view.destroy();
+  } finally {globalThis.document=priorDocument}
+});

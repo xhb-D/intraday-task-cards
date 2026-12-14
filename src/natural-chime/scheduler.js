@@ -15,13 +15,17 @@ export function createScheduler({ coordinator, output, getChime, onStatus = () =
     return Boolean(slot?.enabled && !slot.paused);
   }
   function clearTimers() { for (const id of timers.values()) clearTimer(id); timers.clear(); }
-  function clearSlot(slotId) { slots.delete(slotId); recompute(); }
+  const inFlight = new Set();
+  const maxDelay = 1500;
+  function running(status) {
+    return !destroyed && status.leader && status.runIntent === 'running' && status.visible && status.audioUnlocked && !status.invalidated;
+  }
   function slotEvents() {
     const values = [];
     for (const [slotId, scheduled] of slots) {
       if (!eligible(slotId)) continue;
       values.push({ kind: 'main', targetAt: scheduled.boundaryAt, boundaryAt: scheduled.boundaryAt, slotId });
-      if (scheduled.earlyAt !== null && scheduled.earlyAt > now()) values.push({ kind: 'early', targetAt: scheduled.earlyAt, boundaryAt: scheduled.boundaryAt, earlySeconds: scheduled.earlySeconds, slotId });
+      if (scheduled.earlyAt !== null) values.push({ kind: 'early', targetAt: scheduled.earlyAt, boundaryAt: scheduled.boundaryAt, earlySeconds: scheduled.earlySeconds, slotId });
     }
     return values;
   }
@@ -30,7 +34,10 @@ export function createScheduler({ coordinator, output, getChime, onStatus = () =
     const earlyAt = earlyTarget(boundaryAt, slot.earlySeconds, current);
     slots.set(slot.slotId, { boundaryAt, earlyAt, earlySeconds: slot.earlySeconds, periodMinutes: periodMinutes(slot) });
   }
-  function scheduleAll({ reset = false } = {}) {
+  function scheduleAll() {
+    if (!running(coordinator.getStatus())) { clearTimers(); slots.clear(); return; }
+    const current = now();
+    let missed = false;
     const chime = getChime();
     const allowed = new Set((chime?.slots || []).filter(slot => slot.enabled && !slot.paused).map(slot => slot.slotId));
     for (const slotId of [...slots.keys()]) if (!allowed.has(slotId)) slots.delete(slotId);
@@ -38,66 +45,78 @@ export function createScheduler({ coordinator, output, getChime, onStatus = () =
       if (!allowed.has(slot.slotId)) continue;
       const prior = slots.get(slot.slotId);
       const sameSettings = prior && prior.periodMinutes === periodMinutes(slot) && prior.earlySeconds === slot.earlySeconds;
-      if (reset || !sameSettings || !prior || prior.boundaryAt <= now()) rescheduleSlot(slot);
+      // A focus or watchdog task may run just before an already-queued alarm.
+      if (!sameSettings) rescheduleSlot(slot);
+      else if (current - prior.boundaryAt > maxDelay) {
+        missed = true;
+        rescheduleSlot(slot);
+      } else if (prior.earlyAt !== null && current - prior.earlyAt > maxDelay) {
+        prior.earlyAt = null;
+      }
+    }
+    if (missed) {
+      statusMessage = '页面延迟，已跳过过期报时。请核对当前周期。';
+      onStatus(statusMessage);
     }
     recompute();
   }
   function recompute() {
     clearTimers();
-    if (destroyed || !coordinator.getStatus().leader || !coordinator.getStatus().runIntent || !coordinator.getStatus().audioUnlocked || !coordinator.getStatus().visible) return;
+    if (!running(coordinator.getStatus())) return;
     const events = mergeDueEvents(slotEvents());
     for (const event of events) {
       const key = `${event.kind}:${event.targetSecond}`;
-      const id = setTimer(() => fire(key, event), Math.max(0, event.targetAt - now()));
+      if (inFlight.has(key)) continue;
+      const id = setTimer(() => {
+        if (timers.get(key) !== id) return;
+        timers.delete(key);
+        return fire(key, event);
+      }, Math.max(0, event.targetAt - now()));
       timers.set(key, id);
     }
     if (!watchdog) watchdog = setIntervalFn(() => {
       if (!coordinator.getStatus().leader) { clearIntervalFn(watchdog); watchdog = null; return; }
-      const current = now();
-      for (const [slotId, scheduled] of slots) if (scheduled.boundaryAt <= current) {
-        const slot = getChime()?.slots?.find(item => item.slotId === slotId);
-        if (slot?.enabled && !slot.paused) rescheduleSlot(slot);
-      }
-      recompute();
+      scheduleAll();
     }, 10_000);
   }
-  async function fire(key, scheduledEvent) {
-    timers.delete(key);
-    const status = coordinator.getStatus();
-    if (!status.leader || !status.runIntent || !status.visible || !status.audioUnlocked || !(await coordinator.canOutput())) { scheduleAll(); return; }
-    const late = now() - scheduledEvent.targetAt;
-    if (scheduledEvent.kind === 'main' && late > 1500) { for (const slotId of scheduledEvent.slotIds) { const slot = getChime()?.slots?.find(item => item.slotId === slotId); if (slot) rescheduleSlot(slot); } scheduleAll(); return; }
-    if (scheduledEvent.kind === 'early' && now() >= scheduledEvent.boundaryAt) { scheduleAll(); return; }
-    const validSlotIds = scheduledEvent.slotIds.filter(slotId => {
-      const slot = getChime()?.slots?.find(item => item.slotId === slotId);
-      const scheduled = slots.get(slotId);
-      const targetAt = scheduledEvent.kind === 'main' ? scheduled?.boundaryAt : scheduled?.earlyAt;
-      return slot?.enabled && !slot.paused && targetAt !== null && targetAt !== undefined && Math.floor(targetAt / 1000) === scheduledEvent.targetSecond;
-    });
-    const canStillOutput = async () => {
-      const latest = getChime();
-      const stillEligible = scheduledEvent.slotIds.some(slotId => {
-        const slot = latest?.slots?.find(item => item.slotId === slotId);
-        const scheduled = slots.get(slotId);
-        const targetAt = scheduledEvent.kind === 'main' ? scheduled?.boundaryAt : scheduled?.earlyAt;
-        return slot?.enabled && !slot.paused && targetAt !== null && targetAt !== undefined && Math.floor(targetAt / 1000) === scheduledEvent.targetSecond;
-      });
-      return stillEligible && coordinator.canOutput();
+  async function fire(key, event) {
+    if (inFlight.has(key)) return;
+    const targets = new Map(event.slotIds.map(id => [id, slots.get(id)]));
+    const matches = id => {
+      const slot = slots.get(id);
+      return slot && slot === targets.get(id) && eligible(id) &&
+        (event.kind === 'main' ? slot.boundaryAt : slot.earlyAt) === event.targetAt;
     };
-    if (!validSlotIds.length || !(await canStillOutput())) { scheduleAll(); return; }
-    const chime = getChime();
-    const result = await output.announce(scheduledEvent.kind, scheduledEvent.boundaryAt, scheduledEvent.earlySeconds || 0, chime, clockLabel, canStillOutput);
-    const issues = [result.sound.reason, result.speech.message, result.notification.message].filter(Boolean);
-    statusMessage = issues.join(' '); onStatus(statusMessage, result);
-    const latestChime = getChime();
-    if (scheduledEvent.kind === 'main') for (const slotId of validSlotIds) {
-      const slot = latestChime.slots.find(item => item.slotId === slotId);
-      if (slot) rescheduleSlot(slot);
+    const canStillOutput = async () => {
+      if (!running(coordinator.getStatus()) || !(await coordinator.canOutput())) return false;
+      const current = now();
+      return running(coordinator.getStatus()) && current >= event.targetAt && current - event.targetAt <= maxDelay &&
+        (event.kind === 'main' || current < event.boundaryAt) && event.slotIds.some(matches);
+    };
+    inFlight.add(key);
+    try {
+      if (!(await canStillOutput())) return;
+      const result = await output.announce(event.kind, event.boundaryAt, event.earlySeconds || 0, getChime(), clockLabel, canStillOutput);
+      statusMessage = [result.sound.reason, result.speech.message, result.notification.message].filter(Boolean).join(' ');
+      onStatus(statusMessage, result);
+    } catch {
+      statusMessage = '本次报时未能确认，请检查声音并试听。';
+      onStatus(statusMessage);
+    } finally {
+      inFlight.delete(key);
+      const current = now();
+      if (current >= event.targetAt && current - event.targetAt <= maxDelay) {
+        // Consume the whole merged second, including early notices suppressed by a main.
+        for (const slot of slots.values()) if (slot.earlyAt === event.targetAt) slot.earlyAt = null;
+        if (event.kind === 'main') for (const id of event.slotIds) {
+          if (matches(id)) rescheduleSlot(getChime().slots.find(item => item.slotId === id));
+        }
+      }
+      scheduleAll();
     }
-    scheduleAll();
   }
   const unsubscribe = coordinator.subscribe(status => {
-    if (!status.leader || !status.runIntent || !status.visible || !status.audioUnlocked || status.invalidated) {
+    if (!running(status)) {
       clearTimers(); slots.clear();
       if (watchdog) { clearIntervalFn(watchdog); watchdog = null; }
     } else scheduleAll();

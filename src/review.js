@@ -36,18 +36,27 @@ export const reviewModel = (() => {
   // A delayed callback consumes at most one boundary. A skipped interval is never replayed.
   function advance(rows, target, now) {
     const stale = target !== null && now - target > 3000;
-    return {stale,event:target !== null && now >= target && !stale ? due(rows,target) : null,next:next(rows,now)};
+    // After sleep, only an on-time current close is eligible. Never replay the backlog.
+    const at = stale ? now - now % (5*minute) : target;
+    return {stale,event:at !== null && now >= at && now-at <= 3000 ? due(rows,at) : null,next:next(rows,now)};
   }
   // Keep the boundary stamp inside the same exclusive lock as audio dispatch, even on tab handover.
   async function once({locks,storage,at,allowed,play}) {
     if (!locks?.request) throw new Error('浏览器无法协调多页声音，已保留页面提示');
     const key = 'trading-control-center:review:last-chime:v1';
     return locks.request(CHIME_LOCK_NAME,{mode:'exclusive',ifAvailable:true},async lock=>{
-      if (!lock || !allowed() || Number(storage.getItem(key)) >= at) return false;
+      if (!lock || !allowed()) return false;
+      const previous = storage.getItem(key);
+      if (Number(previous) >= at) return false;
       storage.setItem(key,String(at));
-      if (storage.getItem(key) !== String(at) || !allowed()) return false;
-      await play();
-      return true;
+      if (storage.getItem(key) !== String(at)) return false;
+      // Keep the reservation on ambiguous errors, release it on a confirmed non-play.
+      if (allowed() && await play() !== false) return true;
+      if (storage.getItem(key) === String(at)) {
+        if (previous === null) storage.removeItem(key);
+        else storage.setItem(key,previous);
+      }
+      return false;
     });
   }
   return {symbols,initial,validate,status,next,due,advance,once};
@@ -57,7 +66,7 @@ export function mountReview({storage,read,save,current,blocker,host,cards,rows,e
   const model = reviewModel;
   const audio = createOutputAdapter();
   const time = t => clockLabel(t,undefined,false);
-  let target = null, previous = Date.now(), timeout, active = false, hiddenAt = null;
+  let target = null, previous = Date.now(), timeout, active = false, hiddenAt = null, pageActive = true;
   const $ = selector => document.querySelector(selector);
   host.innerHTML = `<section class="rv-bar" aria-label="复核提醒设置">
     <div class="rv-line"><div class="rv-title"><strong>复核提醒</strong>
@@ -95,12 +104,12 @@ export function mountReview({storage,read,save,current,blocker,host,cards,rows,e
     $('#rv-on').setAttribute('aria-checked',String(on));
     $('#rv-on').textContent=on?'开启':'关闭';
     $('#rv-sound').setAttribute('aria-pressed',String(p.sound));
-    $('#rv-sound').textContent=p.sound?'声音开':'静音';
+    $('#rv-sound').textContent=!p.sound?'静音':on && !audio.audioUnlocked?'切至静音':'声音开';
     $('#rv-test').textContent=on && p.sound && !audio.audioUnlocked ? '启用声音并试听' : '试听';
     const first = model.next(list,now);
     const blocked = on && (!current() ? '本页已停报，请核对存档并刷新。' : blocker());
-    $('#rv-state').textContent = blocked ? blocked : !on?'仅显示复核时间':!list.length?'无可见品种':time(first)+' · '+model.due(list,first).names.join('、')+
-      (on && p.sound && !audio.audioUnlocked?' · 本页声音待启用':'');
+    $('#rv-state').textContent = blocked ? blocked : !on?'仅显示时间，复核提醒未开启':!list.length?'无可见品种':time(first)+' · '+model.due(list,first).names.join('、')+
+      (on && p.sound && !audio.audioUnlocked?' · 声音待启用，请点击页面':'');
   }
   async function unlock(test=false) {
     const result = await audio.unlock();
@@ -115,13 +124,16 @@ export function mountReview({storage,read,save,current,blocker,host,cards,rows,e
   async function deliver(event) {
     show(message,time(event.at)+'  '+event.text);
     if (!read().sound) return;
-    if (!audio.audioUnlocked) { soundStatus('本页音频未解锁，请点击「启用声音并试听」。'); return; }
-    const allowed = () => current() && !blocker() && read().enabled && read().sound && audio.audioUnlocked &&
+    if (!audio.audioUnlocked && audio.context && audio.context.state !== 'closed') await unlock();
+    if (!audio.audioUnlocked) { soundStatus('本次仅显示提示，请点击「启用声音并试听」。'); return; }
+    const allowed = () => pageActive && current() && !blocker() && read().enabled && read().sound && audio.audioUnlocked &&
       Date.now() >= event.at && Date.now()-event.at <= 3000;
     try {
       await model.once({locks:navigator.locks,storage,at:event.at,allowed,play:async()=>{
         const output = await audio.announce('main',event.at,0,{voiceEnabled:false,notifyEnabled:false},clockLabel,allowed);
         if (!output.sound.ok) soundStatus(output.sound.reason);
+        else soundStatus('');
+        return output.sound.ok;
       }});
     } catch (err) { soundStatus('声音未能确认，请人工复核。'+err.message); }
   }
@@ -150,7 +162,7 @@ export function mountReview({storage,read,save,current,blocker,host,cards,rows,e
   }
   function refresh() {
     if (!read().enabled || !read().sound || !current() || blocker()) {
-      if (audio.context) audio.stop();
+      if (audio.context && active) audio.stop();
       soundStatus('');
     }
     tick();
@@ -206,7 +218,11 @@ export function mountReview({storage,read,save,current,blocker,host,cards,rows,e
     }
     tick();
   });
-  window.addEventListener('pageshow',e=>{if(e.persisted && read().enabled) warn('页面已恢复，请核对最近的复核时点。');tick();});
-  window.addEventListener('pagehide',()=>{clearTimeout(timeout);if(audio.context) audio.stop();});
-  return {card,refresh};
+  window.addEventListener('pageshow',e=>{pageActive=true;if(e.persisted && read().enabled) warn('页面已恢复，请核对最近的复核时点。');tick();});
+  window.addEventListener('pagehide',()=>{pageActive=false;clearTimeout(timeout);if(audio.context) audio.stop();});
+  function resume() {
+    if (read().enabled && read().sound && !audio.audioUnlocked && current() && !blocker()) void unlock();
+  }
+  window.addEventListener('focus',()=>{ if (audio.context) resume(); });
+  return {card,refresh,resume};
 }

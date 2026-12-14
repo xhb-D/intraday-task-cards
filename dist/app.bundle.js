@@ -2642,18 +2642,27 @@ const reviewModel = (() => {
   // A delayed callback consumes at most one boundary. A skipped interval is never replayed.
   function advance(rows, target, now) {
     const stale = target !== null && now - target > 3000;
-    return {stale,event:target !== null && now >= target && !stale ? due(rows,target) : null,next:next(rows,now)};
+    // After sleep, only an on-time current close is eligible. Never replay the backlog.
+    const at = stale ? now - now % (5*minute) : target;
+    return {stale,event:at !== null && now >= at && now-at <= 3000 ? due(rows,at) : null,next:next(rows,now)};
   }
   // Keep the boundary stamp inside the same exclusive lock as audio dispatch, even on tab handover.
   async function once({locks,storage,at,allowed,play}) {
     if (!locks?.request) throw new Error('浏览器无法协调多页声音，已保留页面提示');
     const key = 'trading-control-center:review:last-chime:v1';
     return locks.request(CHIME_LOCK_NAME,{mode:'exclusive',ifAvailable:true},async lock=>{
-      if (!lock || !allowed() || Number(storage.getItem(key)) >= at) return false;
+      if (!lock || !allowed()) return false;
+      const previous = storage.getItem(key);
+      if (Number(previous) >= at) return false;
       storage.setItem(key,String(at));
-      if (storage.getItem(key) !== String(at) || !allowed()) return false;
-      await play();
-      return true;
+      if (storage.getItem(key) !== String(at)) return false;
+      // Keep the reservation on ambiguous errors, release it on a confirmed non-play.
+      if (allowed() && await play() !== false) return true;
+      if (storage.getItem(key) === String(at)) {
+        if (previous === null) storage.removeItem(key);
+        else storage.setItem(key,previous);
+      }
+      return false;
     });
   }
   return {symbols,initial,validate,status,next,due,advance,once};
@@ -2663,7 +2672,7 @@ function mountReview({storage,read,save,current,blocker,host,cards,rows,escape})
   const model = reviewModel;
   const audio = createOutputAdapter();
   const time = t => clockLabel(t,undefined,false);
-  let target = null, previous = Date.now(), timeout, active = false, hiddenAt = null;
+  let target = null, previous = Date.now(), timeout, active = false, hiddenAt = null, pageActive = true;
   const $ = selector => document.querySelector(selector);
   host.innerHTML = `<section class="rv-bar" aria-label="复核提醒设置">
     <div class="rv-line"><div class="rv-title"><strong>复核提醒</strong>
@@ -2701,12 +2710,12 @@ function mountReview({storage,read,save,current,blocker,host,cards,rows,escape})
     $('#rv-on').setAttribute('aria-checked',String(on));
     $('#rv-on').textContent=on?'开启':'关闭';
     $('#rv-sound').setAttribute('aria-pressed',String(p.sound));
-    $('#rv-sound').textContent=p.sound?'声音开':'静音';
+    $('#rv-sound').textContent=!p.sound?'静音':on && !audio.audioUnlocked?'切至静音':'声音开';
     $('#rv-test').textContent=on && p.sound && !audio.audioUnlocked ? '启用声音并试听' : '试听';
     const first = model.next(list,now);
     const blocked = on && (!current() ? '本页已停报，请核对存档并刷新。' : blocker());
-    $('#rv-state').textContent = blocked ? blocked : !on?'仅显示复核时间':!list.length?'无可见品种':time(first)+' · '+model.due(list,first).names.join('、')+
-      (on && p.sound && !audio.audioUnlocked?' · 本页声音待启用':'');
+    $('#rv-state').textContent = blocked ? blocked : !on?'仅显示时间，复核提醒未开启':!list.length?'无可见品种':time(first)+' · '+model.due(list,first).names.join('、')+
+      (on && p.sound && !audio.audioUnlocked?' · 声音待启用，请点击页面':'');
   }
   async function unlock(test=false) {
     const result = await audio.unlock();
@@ -2721,13 +2730,16 @@ function mountReview({storage,read,save,current,blocker,host,cards,rows,escape})
   async function deliver(event) {
     show(message,time(event.at)+'  '+event.text);
     if (!read().sound) return;
-    if (!audio.audioUnlocked) { soundStatus('本页音频未解锁，请点击「启用声音并试听」。'); return; }
-    const allowed = () => current() && !blocker() && read().enabled && read().sound && audio.audioUnlocked &&
+    if (!audio.audioUnlocked && audio.context && audio.context.state !== 'closed') await unlock();
+    if (!audio.audioUnlocked) { soundStatus('本次仅显示提示，请点击「启用声音并试听」。'); return; }
+    const allowed = () => pageActive && current() && !blocker() && read().enabled && read().sound && audio.audioUnlocked &&
       Date.now() >= event.at && Date.now()-event.at <= 3000;
     try {
       await model.once({locks:navigator.locks,storage,at:event.at,allowed,play:async()=>{
         const output = await audio.announce('main',event.at,0,{voiceEnabled:false,notifyEnabled:false},clockLabel,allowed);
         if (!output.sound.ok) soundStatus(output.sound.reason);
+        else soundStatus('');
+        return output.sound.ok;
       }});
     } catch (err) { soundStatus('声音未能确认，请人工复核。'+err.message); }
   }
@@ -2756,7 +2768,7 @@ function mountReview({storage,read,save,current,blocker,host,cards,rows,escape})
   }
   function refresh() {
     if (!read().enabled || !read().sound || !current() || blocker()) {
-      if (audio.context) audio.stop();
+      if (audio.context && active) audio.stop();
       soundStatus('');
     }
     tick();
@@ -2812,9 +2824,13 @@ function mountReview({storage,read,save,current,blocker,host,cards,rows,escape})
     }
     tick();
   });
-  window.addEventListener('pageshow',e=>{if(e.persisted && read().enabled) warn('页面已恢复，请核对最近的复核时点。');tick();});
-  window.addEventListener('pagehide',()=>{clearTimeout(timeout);if(audio.context) audio.stop();});
-  return {card,refresh};
+  window.addEventListener('pageshow',e=>{pageActive=true;if(e.persisted && read().enabled) warn('页面已恢复，请核对最近的复核时点。');tick();});
+  window.addEventListener('pagehide',()=>{pageActive=false;clearTimeout(timeout);if(audio.context) audio.stop();});
+  function resume() {
+    if (read().enabled && read().sound && !audio.audioUnlocked && current() && !blocker()) void unlock();
+  }
+  window.addEventListener('focus',()=>{ if (audio.context) resume(); });
+  return {card,refresh,resume};
 }
 
 
@@ -3825,14 +3841,21 @@ function clockLabel(timeMs, timeZone = CHIME_TIMEZONE, seconds = true) {
 function createOutputAdapter(environment = globalThis) {
   let context = null;
   const activeOscillators = new Set();
+  let activeSpeech = null;
   const AudioContextCtor = environment.AudioContext || environment.webkitAudioContext;
 
   async function unlock() {
     if (!AudioContextCtor) return { ok: false, reason: '当前浏览器不支持 Web Audio。' };
     try {
-      if (!context) context = new AudioContextCtor();
-      if (context.state !== 'running') await context.resume();
-      if (context.state !== 'running') return { ok: false, reason: '浏览器音频仍未解锁；请再次点击开始报时。' };
+      if (!context || context.state === 'closed') context = new AudioContextCtor();
+      if (context.state !== 'running') {
+        // Autoplay restrictions can leave resume() pending until the next gesture.
+        let timer;
+        try {
+          await Promise.race([context.resume(), new Promise(resolve => { timer = setTimeout(resolve, 1200); })]);
+        } finally { clearTimeout(timer); }
+      }
+      if (context.state !== 'running') return { ok: false, reason: '浏览器暂未允许声音，请点击试听。' };
       return { ok: true };
     } catch (error) { return { ok: false, reason: `音频解锁失败：${error?.message || '浏览器拒绝播放'}` }; }
   }
@@ -3874,7 +3897,10 @@ function createOutputAdapter(environment = globalThis) {
     const voice = selected || voices.find(item => item.lang?.toLowerCase() === 'zh-cn') || voices.find(item => item.lang?.toLowerCase().startsWith('zh-'));
     if (!voice) return { status: 'unavailable', message: '未找到中文语音；提示音仍可播放。' };
     try {
-      synth.cancel(); const utterance = new Utterance(text); utterance.lang = voice.lang || 'zh-CN'; utterance.voice = voice; utterance.rate = 0.95; synth.speak(utterance); return { status: 'ok' };
+      synth.cancel(); const utterance = new Utterance(text); utterance.lang = voice.lang || 'zh-CN'; utterance.voice = voice; utterance.rate = 0.95;
+      utterance.onend = utterance.onerror = () => { if (activeSpeech === utterance) activeSpeech = null; };
+      activeSpeech = utterance;
+      synth.speak(utterance); return { status: 'ok' };
     } catch { return { status: 'error', message: '语音播放失败；提示音仍可播放。' }; }
   }
 
@@ -3911,7 +3937,11 @@ function createOutputAdapter(environment = globalThis) {
   function stop() {
     for (const oscillator of activeOscillators) { try { oscillator.stop(); } catch {} }
     activeOscillators.clear();
-    try { environment.speechSynthesis?.cancel?.(); } catch {}
+    // The review and natural timers share the browser speech queue.
+    if (activeSpeech) {
+      activeSpeech = null;
+      try { environment.speechSynthesis?.cancel?.(); } catch {}
+    }
   }
 
   return { unlock, requestNotificationPermission, announce, preview, stop, get audioUnlocked() { return context?.state === 'running'; }, get context() { return context; } };
@@ -4208,13 +4238,17 @@ function createScheduler({ coordinator, output, getChime, onStatus = () => {}, e
     return Boolean(slot?.enabled && !slot.paused);
   }
   function clearTimers() { for (const id of timers.values()) clearTimer(id); timers.clear(); }
-  function clearSlot(slotId) { slots.delete(slotId); recompute(); }
+  const inFlight = new Set();
+  const maxDelay = 1500;
+  function running(status) {
+    return !destroyed && status.leader && status.runIntent === 'running' && status.visible && status.audioUnlocked && !status.invalidated;
+  }
   function slotEvents() {
     const values = [];
     for (const [slotId, scheduled] of slots) {
       if (!eligible(slotId)) continue;
       values.push({ kind: 'main', targetAt: scheduled.boundaryAt, boundaryAt: scheduled.boundaryAt, slotId });
-      if (scheduled.earlyAt !== null && scheduled.earlyAt > now()) values.push({ kind: 'early', targetAt: scheduled.earlyAt, boundaryAt: scheduled.boundaryAt, earlySeconds: scheduled.earlySeconds, slotId });
+      if (scheduled.earlyAt !== null) values.push({ kind: 'early', targetAt: scheduled.earlyAt, boundaryAt: scheduled.boundaryAt, earlySeconds: scheduled.earlySeconds, slotId });
     }
     return values;
   }
@@ -4223,7 +4257,10 @@ function createScheduler({ coordinator, output, getChime, onStatus = () => {}, e
     const earlyAt = earlyTarget(boundaryAt, slot.earlySeconds, current);
     slots.set(slot.slotId, { boundaryAt, earlyAt, earlySeconds: slot.earlySeconds, periodMinutes: periodMinutes(slot) });
   }
-  function scheduleAll({ reset = false } = {}) {
+  function scheduleAll() {
+    if (!running(coordinator.getStatus())) { clearTimers(); slots.clear(); return; }
+    const current = now();
+    let missed = false;
     const chime = getChime();
     const allowed = new Set((chime?.slots || []).filter(slot => slot.enabled && !slot.paused).map(slot => slot.slotId));
     for (const slotId of [...slots.keys()]) if (!allowed.has(slotId)) slots.delete(slotId);
@@ -4231,66 +4268,78 @@ function createScheduler({ coordinator, output, getChime, onStatus = () => {}, e
       if (!allowed.has(slot.slotId)) continue;
       const prior = slots.get(slot.slotId);
       const sameSettings = prior && prior.periodMinutes === periodMinutes(slot) && prior.earlySeconds === slot.earlySeconds;
-      if (reset || !sameSettings || !prior || prior.boundaryAt <= now()) rescheduleSlot(slot);
+      // A focus or watchdog task may run just before an already-queued alarm.
+      if (!sameSettings) rescheduleSlot(slot);
+      else if (current - prior.boundaryAt > maxDelay) {
+        missed = true;
+        rescheduleSlot(slot);
+      } else if (prior.earlyAt !== null && current - prior.earlyAt > maxDelay) {
+        prior.earlyAt = null;
+      }
+    }
+    if (missed) {
+      statusMessage = '页面延迟，已跳过过期报时。请核对当前周期。';
+      onStatus(statusMessage);
     }
     recompute();
   }
   function recompute() {
     clearTimers();
-    if (destroyed || !coordinator.getStatus().leader || !coordinator.getStatus().runIntent || !coordinator.getStatus().audioUnlocked || !coordinator.getStatus().visible) return;
+    if (!running(coordinator.getStatus())) return;
     const events = mergeDueEvents(slotEvents());
     for (const event of events) {
       const key = `${event.kind}:${event.targetSecond}`;
-      const id = setTimer(() => fire(key, event), Math.max(0, event.targetAt - now()));
+      if (inFlight.has(key)) continue;
+      const id = setTimer(() => {
+        if (timers.get(key) !== id) return;
+        timers.delete(key);
+        return fire(key, event);
+      }, Math.max(0, event.targetAt - now()));
       timers.set(key, id);
     }
     if (!watchdog) watchdog = setIntervalFn(() => {
       if (!coordinator.getStatus().leader) { clearIntervalFn(watchdog); watchdog = null; return; }
-      const current = now();
-      for (const [slotId, scheduled] of slots) if (scheduled.boundaryAt <= current) {
-        const slot = getChime()?.slots?.find(item => item.slotId === slotId);
-        if (slot?.enabled && !slot.paused) rescheduleSlot(slot);
-      }
-      recompute();
+      scheduleAll();
     }, 10_000);
   }
-  async function fire(key, scheduledEvent) {
-    timers.delete(key);
-    const status = coordinator.getStatus();
-    if (!status.leader || !status.runIntent || !status.visible || !status.audioUnlocked || !(await coordinator.canOutput())) { scheduleAll(); return; }
-    const late = now() - scheduledEvent.targetAt;
-    if (scheduledEvent.kind === 'main' && late > 1500) { for (const slotId of scheduledEvent.slotIds) { const slot = getChime()?.slots?.find(item => item.slotId === slotId); if (slot) rescheduleSlot(slot); } scheduleAll(); return; }
-    if (scheduledEvent.kind === 'early' && now() >= scheduledEvent.boundaryAt) { scheduleAll(); return; }
-    const validSlotIds = scheduledEvent.slotIds.filter(slotId => {
-      const slot = getChime()?.slots?.find(item => item.slotId === slotId);
-      const scheduled = slots.get(slotId);
-      const targetAt = scheduledEvent.kind === 'main' ? scheduled?.boundaryAt : scheduled?.earlyAt;
-      return slot?.enabled && !slot.paused && targetAt !== null && targetAt !== undefined && Math.floor(targetAt / 1000) === scheduledEvent.targetSecond;
-    });
-    const canStillOutput = async () => {
-      const latest = getChime();
-      const stillEligible = scheduledEvent.slotIds.some(slotId => {
-        const slot = latest?.slots?.find(item => item.slotId === slotId);
-        const scheduled = slots.get(slotId);
-        const targetAt = scheduledEvent.kind === 'main' ? scheduled?.boundaryAt : scheduled?.earlyAt;
-        return slot?.enabled && !slot.paused && targetAt !== null && targetAt !== undefined && Math.floor(targetAt / 1000) === scheduledEvent.targetSecond;
-      });
-      return stillEligible && coordinator.canOutput();
+  async function fire(key, event) {
+    if (inFlight.has(key)) return;
+    const targets = new Map(event.slotIds.map(id => [id, slots.get(id)]));
+    const matches = id => {
+      const slot = slots.get(id);
+      return slot && slot === targets.get(id) && eligible(id) &&
+        (event.kind === 'main' ? slot.boundaryAt : slot.earlyAt) === event.targetAt;
     };
-    if (!validSlotIds.length || !(await canStillOutput())) { scheduleAll(); return; }
-    const chime = getChime();
-    const result = await output.announce(scheduledEvent.kind, scheduledEvent.boundaryAt, scheduledEvent.earlySeconds || 0, chime, clockLabel, canStillOutput);
-    const issues = [result.sound.reason, result.speech.message, result.notification.message].filter(Boolean);
-    statusMessage = issues.join(' '); onStatus(statusMessage, result);
-    const latestChime = getChime();
-    if (scheduledEvent.kind === 'main') for (const slotId of validSlotIds) {
-      const slot = latestChime.slots.find(item => item.slotId === slotId);
-      if (slot) rescheduleSlot(slot);
+    const canStillOutput = async () => {
+      if (!running(coordinator.getStatus()) || !(await coordinator.canOutput())) return false;
+      const current = now();
+      return running(coordinator.getStatus()) && current >= event.targetAt && current - event.targetAt <= maxDelay &&
+        (event.kind === 'main' || current < event.boundaryAt) && event.slotIds.some(matches);
+    };
+    inFlight.add(key);
+    try {
+      if (!(await canStillOutput())) return;
+      const result = await output.announce(event.kind, event.boundaryAt, event.earlySeconds || 0, getChime(), clockLabel, canStillOutput);
+      statusMessage = [result.sound.reason, result.speech.message, result.notification.message].filter(Boolean).join(' ');
+      onStatus(statusMessage, result);
+    } catch {
+      statusMessage = '本次报时未能确认，请检查声音并试听。';
+      onStatus(statusMessage);
+    } finally {
+      inFlight.delete(key);
+      const current = now();
+      if (current >= event.targetAt && current - event.targetAt <= maxDelay) {
+        // Consume the whole merged second, including early notices suppressed by a main.
+        for (const slot of slots.values()) if (slot.earlyAt === event.targetAt) slot.earlyAt = null;
+        if (event.kind === 'main') for (const id of event.slotIds) {
+          if (matches(id)) rescheduleSlot(getChime().slots.find(item => item.slotId === id));
+        }
+      }
+      scheduleAll();
     }
-    scheduleAll();
   }
   const unsubscribe = coordinator.subscribe(status => {
-    if (!status.leader || !status.runIntent || !status.visible || !status.audioUnlocked || status.invalidated) {
+    if (!running(status)) {
       clearTimers(); slots.clear();
       if (watchdog) { clearIntervalFn(watchdog); watchdog = null; }
     } else scheduleAll();
@@ -4528,7 +4577,7 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
   const modeSelect = document.createElement('select'); modeSelect.dataset.chimeExecutionMode = 'true'; modeSelect.setAttribute('aria-label', '本机报时方式');
   for (const [value, text] of [['browser', '浏览器报时'], ['native', '后台助手报时']]) { const option = node('option', '', text); option.value = value; modeSelect.appendChild(option); }
   modeSelect.value = mode;
-  const modeHint = node('p', 'chime-message', mode === 'browser' ? '浏览器后台不保证持续报时。启用后台助手前请先完成安装和本机 HTTPS 设置。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
+  const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
   modeSelect.addEventListener('change', () => { const next = modeSelect.value; modeSelect.value = mode; onModeChange?.(next); });
   const setupButton = makeButton('安装和连接说明', 'setup');
   const setupHelp = node('p', 'chime-message', '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
@@ -4687,12 +4736,19 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
   }
 
   function applyRuntime(status, messageText = '') {
+    const inactive = status.eligibleSlots === 0
+      ? (status.enabledSlots === 0 ? '请先在报时设置中启用周期。' : '所有周期均已暂停，请点周期旁的 ▶ 恢复。') : '';
     if (mode === 'native') {
       const connectionText = NATIVE_STATUS_LABELS[status.connectionState || 'DISCONNECTED'] || '状态未知';
       const runtimeText = NATIVE_STATUS_LABELS[status.runtimeState || 'UNKNOWN'] || '状态未知';
       const configText = NATIVE_STATUS_LABELS[status.configState || 'UNKNOWN'] || '状态未知';
       runtimeStatus.textContent = `后台助手 · ${connectionText} · 协议 ${status.protocolVersion || '?'} · ${runtimeText} · ${configText}`;
       const messages = [];
+      if (inactive) {
+        messages.push(inactive);
+        if (status.configState === 'IN_SYNC' && status.runtimeState === 'RUNNING')
+          runtimeStatus.textContent = '后台助手已启动 · 暂无可报时周期';
+      }
       if (status.message) messages.push(status.message);
       if (status.connectionState !== 'CONNECTED') messages.push('当前后台运行状态未知；不会自动切换浏览器报时。');
       if (status.configState === 'MISMATCH') messages.push(status.runtimeState === 'RUNNING' ? '后台助手正在按另一份已应用配置运行；点击开始报时将同步当前网页配置并继续。' : '网页与助手配置不同；点击开始报时同步。');
@@ -4704,7 +4760,7 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
       if (currentChime?.selectedVoiceURI && !(getVoices?.() || []).some(v => v.voiceURI === currentChime.selectedVoiceURI)) messages.push('已保存的声音在后台助手中不可用，当前使用中文默认声音。');
       message.textContent = messages.join(' '); message.hidden = !message.textContent;
       const unavailable = status.connectionState !== 'CONNECTED' || status.busy;
-      startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
+      startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid || inactive);
       pauseButton.disabled = Boolean(status.locked || unavailable || status.runtimeState !== 'RUNNING');
       previewButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
       runtimeStatus.dataset.kind = messages.length ? 'error' : 'normal';
@@ -4714,15 +4770,15 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
     let statusText;
     if (messageText) statusText = messageText;
     else if (status?.coordinationError) statusText = status.coordinationError;
+    else if (inactive) statusText = (runIntent === 'running' ? '' : '全局已暂停 · ') + inactive;
     else if (runIntent !== 'running') statusText = '全局已暂停';
-    else if (status?.eligibleSlots === 0) statusText = status?.enabledSlots === 0 ? '没有启用的周期' : '所有周期均已暂停';
     else if (status?.leader) statusText = '当前页面负责报时';
     else if (status?.leaderId && status.leaderId !== status.selfId) statusText = '由其他页面负责报时';
     else if (!status?.visible) statusText = '当前没有可用报时页面';
-    else if (!status?.audioUnlocked) statusText = '报时已启动；本页面需点击后解锁音频';
+    else if (!status?.audioUnlocked) statusText = '声音未启用，请点击页面恢复报时';
     else statusText = '等待可见页面接管';
     runtimeStatus.textContent = statusText;
-    startButton.disabled = Boolean(status?.locked || !status?.visible);
+    startButton.disabled = Boolean(status?.locked || !status?.visible || inactive);
     pauseButton.disabled = Boolean(status?.locked || runIntent !== 'running');
     previewButton.disabled = Boolean(status?.locked || !status?.visible);
     message.textContent = status?.message || '';
@@ -6732,7 +6788,7 @@ const chimeExecutionPreference = readChimeExecutionPreference(storage, globalThi
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
 let chimeModeSwitch = null;
 let chimeModeChangedExternally = false;
-let audioStateListenerAttached = false;
+let observedAudioContext = null;
 commodityPreferences = loadCommodityPreferences(storage, ORDER);
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -7032,14 +7088,26 @@ function handleCommodityDashboardAction(button) {
 function download(text, filename, type) { const url = URL.createObjectURL(new Blob([text], { type })); const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); setTimeout(() => URL.revokeObjectURL(url), 30000); }
 
 function attachAudioStateListener() {
-  if (audioStateListenerAttached) return;
   const context = chimeOutput?.context;
-  if (!context) return;
+  if (!context || observedAudioContext === context) return;
   const update = () => chimeCoordinator?.setAudioUnlocked(chimeOutput.audioUnlocked);
   if (context.addEventListener) context.addEventListener('statechange', update);
   else context.onstatechange = update;
-  audioStateListenerAttached = true;
+  observedAudioContext = context;
 }
+async function resumeActiveClock(event) {
+  if (document.hidden || event.isTrusted === false) return;
+  if (event.target?.closest?.('[data-chime-action], #rv-on, #rv-test, #rv-sound')) return;
+  if (reviewOwnsClock()) { reviewView.resume(); return; }
+  if (!chimeOutput || chimeOutput.audioUnlocked || chimeCoordinator.getStatus().runIntent !== 'running' || !chimeDataCurrent()) return;
+  const result = await chimeOutput.unlock();
+  attachAudioStateListener();
+  if (chimeCoordinator.getStatus().runIntent !== 'running' || reviewOwnsClock() || !chimeDataCurrent()) return;
+  chimeStatusMessage = result.ok ? '' : result.reason;
+  chimeCoordinator.setAudioUnlocked(chimeOutput.audioUnlocked);
+}
+window.addEventListener('click', resumeActiveClock, true);
+
 async function startChime() {
   if (writeLocked() || corruption || !unified) return;
   const unlocked = await chimeOutput.unlock();
@@ -7115,7 +7183,12 @@ chimeCoordinator = createCoordinator({
   onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
 });
 chimeScheduler = createScheduler({ coordinator: chimeCoordinator, output: chimeOutput, getChime: () => unified?.sections?.chime, onStatus: message => { chimeStatusMessage = message; renderChime(); } });
-    if (chimeExecutionPreference.startRequired) pauseChime();
+    // Consume the mode-switch guard once. A later reload must not pause every running tab.
+    if (chimeExecutionPreference.startRequired && !chimeExecutionPreference.invalid && pauseChime()?.ok) {
+      try {
+        storage.setItem(CHIME_EXECUTION_MODE_KEY, JSON.stringify({ ...chimeExecutionPreference, startRequired:false }));
+      } catch { chimeStatusMessage = '无法保存报时方式，刷新后请检查报时状态。'; }
+    }
     return { mode: 'browser', getStatus: () => chimeCoordinator.getStatus(), start: startChime, pause: pauseChime, preview: previewChime, stopForSwitch: () => { chimeOutput.stop(); chimeCoordinator.setAudioUnlocked(false); chimeScheduler.stop(); } };
   },
   createNative: () => createNativeHelperBackend({
@@ -7132,6 +7205,10 @@ chimeModeSwitch = createChimeModeSwitch({
 });
 window.addEventListener('storage', event => {
   if (event.key !== CHIME_EXECUTION_MODE_KEY) return;
+  if (event.newValue && chimeExecution.mode === 'browser') {
+    const nextMode = readChimeExecutionPreference(storage);
+    if (nextMode.mode === 'browser' && !nextMode.startRequired) return;
+  }
   if (chimeExecution.mode === 'browser') { chimeOutput?.stop(); chimeCoordinator?.invalidate('本机模式已在另一页面改变；当前页已停止报时。'); chimeScheduler?.stop(); }
   chimeView?.showMessage('本机报时模式已改变；请重载当前页面后操作。');
   // Do not let an old tab subsequently START/preview its stale engine.

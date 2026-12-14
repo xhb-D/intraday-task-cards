@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const key='trading-control-center:v1';
-function boot(data = new Map(), time='21:23:45') {
+function boot(data = new Map(), time='21:23:45', environment={}) {
   let now=0;
   const date=s=>Date.parse('2026-12-10T'+s+'+08:00');
   now=date(time);
@@ -19,7 +19,7 @@ function boot(data = new Map(), time='21:23:45') {
   const storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
   const context={document,window:{addEventListener:add},location:{hash:'#/home',hostname:'xhb-d.github.io',search:''},localStorage:storage,console:{error(...args){errors.push(args)}},
     setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},Option:function(){},Blob,URL,URLSearchParams,TextEncoder,Intl,structuredClone,
-    Date:class extends Date{static now(){return now}}};
+    ...environment, Date:class extends Date{static now(){return now}}};
   vm.runInNewContext(readFileSync(new URL('../dist/app.bundle.js',import.meta.url),'utf8'),context);
   const fire=type=>handlers.get(type)?.forEach(fn=>fn({}));
   const change=(symbol,rv)=>{const el={dataset:{rv},closest:()=>({dataset:{symbol}})};
@@ -82,4 +82,84 @@ test('Release: active legacy chime prevents duplicate clock, disabling review re
   assert.equal(x.$('#home-top-region').hidden,true);
   x.$('#rv-on').onclick();
   assert.equal(x.$('#home-top-region').hidden,false);
+});
+
+function audioHarness() {
+  const contexts=[], tones=[];
+  class AudioContext {
+    constructor(){this.currentTime=0;this.state='running';contexts.push(this)}
+    resume(){this.state='running'}
+    createOscillator(){return {frequency:{},connect(){return this},start(){tones.push(1)},stop(){}}}
+    createGain(){return {gain:{setValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){return this}}}
+  }
+  const locks={request:async(name,opts,cb)=>{await Promise.resolve();return cb({name})}};
+  return {contexts,tones,environment:{AudioContext,navigator:{locks}}};
+}
+const settleAudio=()=>new Promise(resolve=>setImmediate(resolve));
+test('Release: review sound re-arms on interaction after reload, handles suspension, mute and a second tab',async()=>{
+  const source=boot();
+  source.change('CL','high'); source.$('#rv-on').onclick();
+  const raw=source.data.get(key);
+  const a=audioHarness(), b=audioHarness();
+  const x=boot(source.data,'21:24:59',a.environment);
+  const y=boot(source.data,'21:24:59',b.environment);
+  assert.equal(a.contexts.length,0);
+  assert.match(x.$('#rv-state').textContent,/声音待启用/);
+  x.fire('click'); y.fire('click'); await settleAudio();
+  assert.equal(a.contexts.length,1);
+  assert.equal(a.tones.length,0);
+  assert.equal(x.$('#rv-sound').textContent,'声音开');
+  x.move('21:25:00'); y.move('21:25:00'); await settleAudio();
+  assert.equal(a.tones.length+b.tones.length,3);
+  a.contexts[0].state='suspended';
+  x.move('21:30:00'); await settleAudio();
+  assert.equal(a.tones.length,6);
+  assert.equal(source.data.get(key),raw);
+  x.$('#rv-sound').onclick();x.fire('click');x.move('21:35:00');await settleAudio();
+  assert.equal(a.tones.length,6);
+  assert.match(x.$('#rv-message').textContent,/CL.*5M/);
+});
+
+test('Release: a one-time mode switch does not pause an active clock on every reload',async()=>{
+  const pref='trading-control-center:natural-chime:execution-mode:v1';
+  const clock='trading-control-center:natural-chime:run:v1';
+  const data=new Map([[pref,JSON.stringify({version:1,mode:'browser',startRequired:true})]]);
+  boot(data);
+  assert.equal(JSON.parse(data.get(clock)).intent,'paused');
+  assert.equal(JSON.parse(data.get(pref)).startRequired,false);
+  const running=JSON.stringify({version:1,intent:'running',generation:3,updatedAt:0});
+  data.set(clock,running);
+  const a=audioHarness(),x=boot(data,'21:24:58',a.environment);
+  assert.equal(data.get(clock),running);
+  assert.equal(a.contexts.length,0);
+  x.fire('click');await settleAudio();
+  assert.equal(a.contexts.length,1);
+  assert.equal(a.tones.length,0);
+  assert.equal(data.get(clock),running);
+});
+
+test('Release: waking at an on-time close never repeats an expired reminder or replays after navigation',async()=>{
+  const a=audioHarness();
+  const x=boot(new Map(),'21:24:59',a.environment);
+  x.change('CL','high');x.$('#rv-on').onclick();await settleAudio();
+  x.move('22:00:01');await settleAudio();
+  assert.match(x.$('#rv-message').textContent,/22:00.*CL、ES、GC.*30M/);
+  assert.match(x.$('#rv-warning').textContent,/跳过/);
+  assert.equal(a.tones.length,3);
+  x.move('22:05:00');x.fire('pagehide');await settleAudio();
+  assert.equal(a.tones.length,3);
+  x.move('22:10:09');await settleAudio();
+  assert.equal(a.tones.length,3);
+});
+
+test('Release: a confirmed sound failure does not suppress another eligible tab at that close',async()=>{
+  const seed=boot(); seed.change('ES','high');seed.$('#rv-on').onclick();
+  const a=audioHarness(),b=audioHarness();
+  const x=boot(seed.data,'21:24:59',a.environment),y=boot(seed.data,'21:24:59',b.environment);
+  x.fire('click');y.fire('click');await settleAudio();
+  a.contexts[0].createOscillator=()=>{throw Error('no device')};
+  x.move('21:25:00');await settleAudio();
+  assert.match(x.$('#rv-audio').textContent,/播放失败/);
+  y.move('21:25:01');await settleAudio();
+  assert.equal(b.tones.length,3);
 });
