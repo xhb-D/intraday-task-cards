@@ -1,6 +1,9 @@
+import { bias121 } from './bias121.js';
+import { applyBias121 } from './bias121-actions.js';
+import { bias121Ui } from './bias121-ui.js';
 import { reviewModel, mountReview } from './review.js';
 import { biasDashboard } from './bias-dashboard.js';
-import { loadBiasPreview, withBiasBoard } from './capture-unified.js';
+import { loadBiasPreview, withBiasBoard, exportLegacy121, assertCandidateRetention } from './capture-unified.js';
 import { renderHistoryArchive, assertArchiveRetention } from './history-archive.js';
 import { initExpectationPanel } from './expectation-panel.js';
 import { initExitResearchWorkbench } from './exit-research/ui/controller.js';
@@ -64,15 +67,24 @@ let chimeCoordinator = null;
 let chimeScheduler = null;
 let chimeStatusMessage = '';
 let chimeExecution = null;
+const appLocation = globalThis.location;
+const localBiasHost = ['127.0.0.1','localhost','[::1]'].includes(appLocation?.hostname);
+const pagesBiasHost = appLocation?.protocol === 'https:' && appLocation.hostname === 'xhb-d.github.io' &&
+  appLocation.pathname.startsWith('/intraday-task-cards/');
+const candidateMode = document.body?.dataset?.bias121 === 'v121' && (localBiasHost || pagesBiasHost);
+const candidateSymbol = symbol => candidateMode && bias121.symbols.includes(symbol);
+const homeSymbols = candidateMode ? bias121.symbols : reviewModel.symbols;
 const reviewEnabled = document.body?.dataset?.review === 'v01';
 let reviewView = null;
 const blankReview = reviewModel.initial();
 const readReview = () => unified?.sections.review || blankReview;
 function reviewRows(includeHidden = false) {
   const hidden=commodityPreferences.hiddenSymbols;
-  return reviewModel.symbols.map(symbol=>{
+  return homeSymbols.map(symbol=>{
     const held = intradayV6.activeTradesForSymbol(state,symbol).length > 0;
-    return {symbol,...reviewModel.status(readReview().cards[symbol],held)};
+    const settings=readReview().cards[symbol];
+    const pending=settings.pending || candidateSymbol(symbol) && bias121.openOrders(unified?.sections.bias121,symbol).length>0;
+    return {symbol,...reviewModel.status({...settings,pending},held)};
   }).filter(r=>includeHidden || r.lock || !hidden.includes(r.symbol));
 }
 function saveReview(review) {
@@ -99,12 +111,20 @@ function reviewBlocker() {
 const reviewOwnsClock = () => Boolean(reviewView && readReview().enabled && !reviewBlocker());
 
 try { storage = globalThis.localStorage; } catch (_) { storage = null; }
-const chimeExecutionPreference = readChimeExecutionPreference(storage, globalThis.location?.search || '');
+const chimeExecutionPreference = candidateMode && localBiasHost ? {mode:'browser'} :
+  readChimeExecutionPreference(storage, candidateMode ? '' : appLocation?.search || '');
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
+const retireNativeChime = candidateMode && nativeChimeDevMode;
 let chimeModeSwitch = null;
 let chimeModeChangedExternally = false;
 let observedAudioContext = null;
 commodityPreferences = loadCommodityPreferences(storage, ORDER);
+if (candidateMode) {
+  document.body.classList.add('bias121-active');
+  document.querySelector('#bias121-banner').hidden=false;
+  document.querySelector('#bias121-preview-label').hidden=!localBiasHost;
+  document.querySelector('#legacy-compat-export').hidden=false;
+}
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const now = () => Date.now();
@@ -189,7 +209,7 @@ function persist() {
   }
   saveError = 'StorageUnavailable'; storageStatus(); return false;
 }
-const localBiasDemo = ['127.0.0.1','localhost','[::1]'].includes(globalThis.location?.hostname);
+const localBiasDemo = !candidateMode && localBiasHost;
 function load() {
   try {
     const boot = loadBiasPreview(storage,localBiasDemo);
@@ -231,7 +251,21 @@ function submitInitialStop(form) {
   stopEditors.delete(id);
   if (result.changed) mutate(`${opportunity.symbol} Initial Stop 已记录`, opportunity.symbol, id); else renderAll();
 }
-function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, review:reviewView?.card(symbol), plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
+function candidateCard(symbol) {
+  if (!candidateSymbol(symbol)) return null;
+  const board=unified?.sections.bias121, rows=board?.cards[symbol] ?? [];
+  const pending=intradayV6.activeOpportunityForSymbol(state,symbol);
+  return {rows,row:rows.at(-1),orders:bias121.openOrders(board,symbol),ordersHistory:board?.orders.filter(order=>order.symbol===symbol && order.closed) ?? [],pending,
+    trades:intradayV6.activeTradesForSymbol(state,symbol),
+    tradeMeta:pending && board?.trades[pending.id],
+    metadata:board?.trades ?? {}};
+}
+function renderCard(symbol) {
+  const candidate=candidateCard(symbol);
+  return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors,
+    review:reviewView?.card(symbol), candidate,
+    plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] });
+}
 function renderCommodityDashboard() {
   const hiddenSymbols = commodityPreferences.hiddenSymbols.filter(s=>!reviewEnabled || !reviewRows(true).find(r=>r.symbol===s).lock);
   const expanded = hiddenSymbols.length > 0 && commodityPreferences.managerExpanded;
@@ -245,7 +279,7 @@ function renderHistory() {
   const records = intradayV6.archivedRecords(state,archiveQuery); currentDay = dateKey(now());
   document.querySelector('#history-count').textContent = `${records.length} 条 · 已结束档案`;
   document.querySelector('#history-empty').hidden = Boolean(records.length); document.querySelector('#history-table').hidden = !records.length;
-  historyBody.innerHTML = renderHistoryArchive(state,archiveQuery);
+  historyBody.innerHTML = renderHistoryArchive(state,archiveQuery,unified?.sections.bias121);
 }
 function renderChime() {
   const chime = unified?.sections?.chime; if (!chime || !chimeView) return;
@@ -265,7 +299,7 @@ function persistChime(next, changedSlotId = null) {
     const candidate = copy(unified); candidate.sections.chime = copy(next);
     unified = saveUnified(candidate, {}, 'chime_settings_commit');
     state.lastSavedAt = unified.savedAt; lastRaw = JSON.stringify(unified); saveError = ''; chimeStatusMessage = '';
-    chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
+    chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); renderChime(); return false; }
 }
 function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = reviewEnabled ? reviewRows().map(r=>r.symbol) : visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); reviewView?.refresh(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
@@ -286,15 +320,15 @@ function finishConfirmation(confirmed) {
       const result = continueLegacyChimeRecovery(storage, { expectedRaw: recoveryCanonicalRaw, expectedLegacyRaw: recoveryLegacyRaw, preview:true });
       unified = result.state; state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.savedAt; lastRaw = JSON.stringify(unified);
       legacyChimeRecovery = false; recoveryCanonicalRaw = null; recoveryLegacyRaw = null; saveError = ''; restoredNotice = '已按明确确认忽略无法识别的旧报时设置；原旧键保持不变，当前使用默认报时设置。';
-      appearanceView?.render(unified.preferences.appearance); dashboardView?.render(); fullRiskView?.render(); chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); renderAll(); announce('旧报时设置已忽略；统一存档已安全升级，原始旧键保持不变');
+      appearanceView?.render(unified.preferences.appearance); dashboardView?.render(); fullRiskView?.render(); chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); renderAll(); announce('旧报时设置已忽略；统一存档已安全升级，原始旧键保持不变');
     } catch (error) { reportDiagnostic(error, { phase: 'chime_legacy_recovery' }); saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('旧报时设置未忽略；原始数据保持不变，请重新检查存档'); }
     return;
   }
   if (writeLocked()) { announce('检测到存档冲突或回读不一致；当前页面已锁定，本次确认未应用'); return; }
   if (action.kind !== 'restore' && storage?.getItem && storage.getItem(UNIFIED_KEY) !== action.storageRaw) { externalConflict = true; storageStatus(); announce('存档已被其他页面修改；请刷新后重新确认'); return; }
   if (action.revision !== state.revision) { reportDiagnostic(Object.assign(new Error('确认操作版本已过期'), { code: 'REVISION_CONFLICT' }), { phase: 'confirmation', relevantSymbol: action.symbol || null }); announce('任务已变化，本次确认未应用'); return; }
-  if (action.kind === 'restore') { try { if (writeLocked()) return; assertArchiveRetention(state,action.unified.sections.intraday.state); const saved = saveUnified(action.unified, { preImport: true, expectedRaw: action.storageRaw }, 'unified_import_commit'); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); appearanceView?.render(unified.preferences.appearance); restoredNotice = `已恢复${action.importKind === 'unified' ? '完整备份' : '风险管理器备份'}。${action.migrated ? '其中日内数据已迁移为 V6。' : ''}仍须对照交易平台核对当前任务与持仓。`; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('备份已恢复；旧记录未合并，不发送任何订单'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('导入前快照或统一存档写入失败；当前内存未改变'); } return; }
-  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = withBiasBoard(makeUnified(fresh)); assertArchiveRetention(state,candidate.sections.intraday.state); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
+  if (action.kind === 'restore') { try { if (writeLocked()) return; assertArchiveRetention(state,action.unified.sections.intraday.state); assertCandidateRetention(unified,action.unified); const saved = saveUnified(action.unified, { preImport: true, expectedRaw: action.storageRaw }, 'unified_import_commit'); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); appearanceView?.render(unified.preferences.appearance); restoredNotice = `已恢复${action.importKind === 'unified' ? '完整备份' : '风险管理器备份'}。${action.migrated ? '其中日内数据已迁移为 V6。' : ''}仍须对照交易平台核对当前任务与持仓。`; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('备份已恢复；旧记录未合并，不发送任何订单'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('导入前快照或统一存档写入失败；当前内存未改变'); } return; }
+  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = withBiasBoard(makeUnified(fresh)); assertArchiveRetention(state,candidate.sections.intraday.state); assertCandidateRetention(unified,candidate); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
   if (action.kind === 'reset-bias-demo') {
     if (!localBiasDemo) return;
     const candidate = copy(unified);
@@ -327,6 +361,25 @@ function savePlanUpdates(symbol,originalRaw,updates,message = `${symbol} 已保�
     lastRaw = JSON.stringify(unified); saveError = ''; renderAll(); announce(message); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); return false; }
 }
+function commitCandidate(symbol,action,fields,expectedRaw) {
+  if (pending || corruption || writeLocked() || lastRaw!==expectedRaw || !captureDataCurrent())
+    throw new Error('存档已变化，请关掉表单并重新核对。');
+  const draft=copy(unified);
+  const savedAt=now();
+  const id=applyBias121(draft,symbol,action,fields,savedAt);
+  if (draft.sections.intraday.state.revision!==state.revision)
+    draft.sections.intraday=makeEnvelope(draft.sections.intraday.state,savedAt);
+  unified=saveUnified(draft,{},'bias121_commit');
+  state=copy(unified.sections.intraday.state);
+  state.lastSavedAt=unified.savedAt;
+  lastRaw=JSON.stringify(unified); saveError='';
+  renderAll(); announce(symbol+' 已保存');
+  if (id && action.startsWith('fill')) {
+    collapsedCards.delete(symbol); renderAll();
+    document.getElementById(captureUi.domId(id))?.querySelector('.state-title')?.focus({preventScroll:true});
+  }
+}
+
 function handleAction(button) {
   const { action, symbol, value, opportunityId } = button.dataset; if (!ORDER.includes(symbol)) return;
   if (action.startsWith('expectation-')) {
@@ -346,6 +399,13 @@ function handleAction(button) {
   }
   if (!captureDataCurrent()) return;
   const record = state.records.find(record => record.id === opportunityId && record.symbol === symbol);
+  if (action.startsWith('b121-') && candidateSymbol(symbol)) {
+    const verb=action.slice(5), expectedRaw=lastRaw;
+    try { bias121Ui.open(symbol,verb,value,candidateCard(symbol),(kind,fields)=>commitCandidate(symbol,kind,fields,expectedRaw)); }
+    catch (error) { announce(error.message); }
+    return;
+  }
+  if (candidateSymbol(symbol) && ['setup','entry','plan-edit','clear-plan'].includes(action)) return;
   if (['stop-edit','stop-cancel','bof-to-pb','bof-revert','management-switch','entry','stage','end','trade-exit'].includes(action) && !record) return;
   if (action === 'stop-edit') { stopEditors.set(record.id, { draft: effectiveInitialStop(record) === null ? '' : String(effectiveInitialStop(record)), error: '' }); renderAll(); document.getElementById(`stop-${captureUi.domId(record.id)}`)?.focus({ preventScroll:true }); return; }
   if (action === 'stop-cancel') { stopEditors.delete(record.id); renderAll(); return; }
@@ -429,7 +489,7 @@ async function startChime() {
   attachAudioStateListener();
   chimeCoordinator.setAudioUnlocked(unlocked.ok && chimeOutput.audioUnlocked);
   if (!unlocked.ok) { chimeStatusMessage = unlocked.reason; renderChime(); announce(unlocked.reason); return; }
-  const permission = await chimeOutput.requestNotificationPermission(unified.sections.chime);
+  const permission = await chimeOutput.requestNotificationPermission(readChimeForOutput());
   if (reviewOwnsClock() || !chimeDataCurrent()) return;
   const result = await chimeCoordinator.start();
   chimeStatusMessage = result.ok ? (permission.message || '') : result.message;
@@ -448,7 +508,7 @@ async function previewChime() {
   attachAudioStateListener();
   chimeCoordinator.setAudioUnlocked(unlocked.ok && chimeOutput.audioUnlocked);
   if (!unlocked.ok) { chimeStatusMessage = unlocked.reason; renderChime(); return; }
-  const result = await chimeCoordinator.runPreview(() => chimeOutput.preview(unified.sections.chime, () => chimeCoordinator.canOutput()));
+  const result = await chimeCoordinator.runPreview(() => chimeOutput.preview(readChimeForOutput(), () => chimeCoordinator.canOutput()));
   chimeStatusMessage = result?.message || [result?.sound?.reason, result?.speech?.message].filter(Boolean).join(' ');
   if (chimeStatusMessage) announce(chimeStatusMessage);
   renderChime();
@@ -462,8 +522,8 @@ historyBody.addEventListener('click', event => { const history = event.target.cl
 document.querySelector('#archive-query').addEventListener('input', event => { archiveQuery = event.target.value; renderHistory(); });
 document.querySelector('#dialog-cancel').addEventListener('click', () => finishConfirmation(false)); document.querySelector('#dialog-confirm').addEventListener('click', () => safe(() => finishConfirmation(true), { phase: 'confirmation' })); dialog.addEventListener('cancel', event => { event.preventDefault(); finishConfirmation(false); });
 document.querySelector('#data-tools').addEventListener('click', () => { document.querySelector('#data-feedback').textContent = ''; dataDialog.showModal(); }); document.querySelector('#data-close').addEventListener('click', () => dataDialog.close());
-document.querySelector('#export-today').addEventListener('click', () => { download(exportMarkdown(state, 'today'), `日内机会_${dateKey(now())}.md`, 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
-document.querySelector('#export-all').addEventListener('click', () => { download(exportMarkdown(state, 'all'), '日内机会_全部.md', 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
+document.querySelector('#export-today').addEventListener('click', () => { download(exportMarkdown(state, 'today',now(),unified?.sections.bias121), `日内机会_${dateKey(now())}.md`, 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
+document.querySelector('#export-all').addEventListener('click', () => { download(exportMarkdown(state, 'all',now(),unified?.sections.bias121), '日内机会_全部.md', 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
 document.querySelector('#bias-preview-label').hidden = !localBiasDemo;
 document.querySelector('#reset-bias-demo').hidden = !localBiasDemo;
 document.querySelector('#reset-bias-demo').addEventListener('click', () => {
@@ -472,12 +532,21 @@ document.querySelector('#reset-bias-demo').addEventListener('click', () => {
   openConfirmation({kind:'reset-bias-demo'},'恢复三张卡的演示方案？','将替换两套偏见、权限、依据及复核文字。当前机会、持仓和历史仍然保留。','恢复演示方案');
 });
 document.querySelector('#export-json').addEventListener('click', () => { const payload = unified ? copy(unified) : makeEnvelope(state); download(JSON.stringify(payload, null, 2), `交易控制中心_完整备份_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成完整备份下载（状态卡、风险管理器与外观）。'; });
+document.querySelector('#legacy-compat-export')?.addEventListener('click', () => {
+  const feedback=document.querySelector('#data-feedback');
+  try {
+    if (!candidateMode || !unified || corruption) return;
+    const snapshot=exportLegacy121(unified);
+    download(JSON.stringify(snapshot,null,2),'交易控制中心_V1.1_兼容副本.json','application/json');
+    feedback.textContent='已生成 V1.1 兼容副本。请同时保留包含候选判断和委托明细的完整 JSON。';
+  } catch (error) { feedback.textContent=error.message; }
+});
 document.querySelector('#export-risk-json').addEventListener('click', () => { download(JSON.stringify(unified?.sections.riskManager || { schemaVersion: 2, selectedAccountId: null, accounts: [] }, null, 2), `Trading_Risk_Manager_备份_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成风险管理器分项 JSON。'; });
 document.querySelector('#export-raw').addEventListener('click', () => { download(lastRaw || '', `日内状态卡_原始存档_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已导出未经解析的原始存档；原数据未修改。'; });
 document.querySelector('#export-chime-raw').addEventListener('click', () => { download(recoveryLegacyRaw ?? '', `自然周期报时_原始旧设置_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已导出未经解析的原始旧报时设置；本地原数据未修改。'; });
 document.querySelector('#ignore-legacy-chime').addEventListener('click', () => { if (!legacyChimeRecovery) return; openConfirmation({ kind: 'ignore-legacy-chime' }, '忽略无法识别的旧报时设置？', '将保留旧报时键原始内容，并以默认报时设置升级统一存档。状态卡、风险管理器及外观保持原值；此选择不会删除或改写旧键。', '忽略并使用默认值', '只有确认不再迁移旧报时设置时继续。'); });
 document.querySelector('#import-json').addEventListener('click', () => { if (writeLocked()) return; document.querySelector('#import-file').value = ''; document.querySelector('#import-file').click(); });
-document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; try { if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到存档冲突或回读不一致；请刷新读取最新状态后再恢复备份。'; return; } if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB 限制'); const raw = await file.text(); const parsed = parseBackupRaw(raw); const preview = normalizeImport(parsed, unified); preview.state = withBiasBoard(preview.state); assertArchiveRetention(state,preview.state.sections.intraday.state); if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到其他标签页写入；恢复未应用。'; return; } dataDialog.close(); openConfirmation({ kind: 'restore', unified: preview.state, importKind: preview.kind, migrated: preview.migration?.migrated === true }, '确认导入备份？', `${importSummary(preview.kind, preview.state, preview.migration)}\n\n导入前会先保存当前完整存档快照；导入不会产生订单。`, '确认导入', '请先导出当前完整 JSON 备份。确认前若检测到其他标签页写入，本次导入将取消。'); } catch (error) { document.querySelector('#data-feedback').textContent = `未导入：${error.code === 'V6_ARCHIVE_RETENTION_REQUIRED' ? error.message : captureMigrationMessage(error)}。原数据未改变。`; } finally { event.target.value = ''; } });
+document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; try { if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到存档冲突或回读不一致；请刷新读取最新状态后再恢复备份。'; return; } if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB 限制'); const raw = await file.text(); const parsed = parseBackupRaw(raw); const preview = normalizeImport(parsed, unified); preview.state = withBiasBoard(preview.state); assertArchiveRetention(state,preview.state.sections.intraday.state); assertCandidateRetention(unified,preview.state); if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到其他标签页写入；恢复未应用。'; return; } dataDialog.close(); openConfirmation({ kind: 'restore', unified: preview.state, importKind: preview.kind, migrated: preview.migration?.migrated === true }, '确认导入备份？', `${importSummary(preview.kind, preview.state, preview.migration)}\n\n导入前会先保存当前完整存档快照；导入不会产生订单。`, '确认导入', '请先导出当前完整 JSON 备份。确认前若检测到其他标签页写入，本次导入将取消。'); } catch (error) { document.querySelector('#data-feedback').textContent = `未导入：${['V6_ARCHIVE_RETENTION_REQUIRED','BIAS121_RETENTION_REQUIRED','BIAS121_INVALID'].includes(error.code) ? error.message : captureMigrationMessage(error)}。原数据未改变。`; } finally { event.target.value = ''; } });
 document.querySelector('#storage-retry').addEventListener('click', () => { if (!writeLocked()) persist(); });
 document.querySelector('#start-fresh').addEventListener('click', () => { if (!writeLocked()) openConfirmation({ kind: 'fresh' }, '开始空白工作区？', '将以空白三卡开始，并在下一次保存时替换当前无法读取的本地存档。请先导出原始存档（如需保留）。', '确认开始空白', '恢复有效 JSON 备份不会覆盖原存档；开始空白工作区会在下次保存时替换它。'); });
 window.addEventListener('storage', event => { if (event.key === UNIFIED_KEY && event.newValue !== lastRaw) { externalConflict = true; saveError = 'Conflict'; chimeCoordinator?.invalidate('检测到统一存档外部修改；本页报时已停止。'); storageStatus(); renderChime(); } });
@@ -497,7 +566,11 @@ chimeCoordinator = createCoordinator({
   isAudioUnlocked: () => chimeOutput.audioUnlocked,
   onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
 });
-chimeScheduler = createScheduler({ coordinator: chimeCoordinator, output: chimeOutput, getChime: () => unified?.sections?.chime, onStatus: message => { chimeStatusMessage = message; renderChime(); } });
+function readChimeForOutput() {
+  const chime=unified?.sections?.chime;
+  return candidateMode && chime ? {...chime,notifyEnabled:false} : chime;
+}
+chimeScheduler = createScheduler({ coordinator: chimeCoordinator, output: chimeOutput, getChime: readChimeForOutput, onStatus: message => { chimeStatusMessage = message; renderChime(); } });
     // Consume the mode-switch guard once. A later reload must not pause every running tab.
     if (chimeExecutionPreference.startRequired && !chimeExecutionPreference.invalid && pauseChime()?.ok) {
       try {
@@ -533,8 +606,12 @@ chimeView = initChimeView({
   summaryHost: document.querySelector('#chime-summary-host'), settingsHost: document.querySelector('#chime-settings-host'),
   onSlotChange: (slotId, next) => persistChime(next, slotId),
   onPreferenceChange: (_key, next) => persistChime(next),
-  mode: chimeExecution.mode, onModeChange: next => { void chimeModeSwitch.switchMode(next); }, getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
-  onStart: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); }, onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); }, onPreview: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
+  mode: chimeExecution.mode, browserOnly:candidateMode && !retireNativeChime, retireNative:retireNativeChime,
+  onModeChange: next => { if (!candidateMode || (retireNativeChime && next==='browser')) void chimeModeSwitch.switchMode(next); },
+  getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
+  onStart: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); },
+  onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); },
+  onPreview: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
 });
 if (reviewEnabled) {
   reviewView=mountReview({storage,read:readReview,save:saveReview,current:chimeDataCurrent,blocker:reviewBlocker,

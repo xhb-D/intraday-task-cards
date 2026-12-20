@@ -49,20 +49,41 @@ export function deserialize(raw) {
   validateEnvelope(envelope); return envelope;
 }
 
-export function exportMarkdown(state, scope = 'today', now = Date.now()) {
+export function exportMarkdown(state, scope = 'today', now = Date.now(), candidate = null) {
   intradayV6.assertV6State(state); const day = dateKey(now);
-  const rows = state.records.filter(record => scope === 'all' || record.endedAt === null || dateKey(record.registeredAt) === day || (record.endedAt !== null && dateKey(record.endedAt) === day)).sort((a,b) => b.registeredAt - a.registeredAt);
-  const lines = [`# 日内机会记录 · ${scope === 'all' ? '全部保留记录' : day}`, '', `导出时间：${fullTime(now)}`, '', '> 仅手动任务记录；不读取行情、订单或成交。新机会选择即登记，HTML 入场与退出仅为人工确认时间；单笔退出或全部平仓分别结束目标交易。', '', '| 登记时间 | 品种 | 交易方向 | 机会 | 已确认关键位置 | 登记时偏见 / 市场结构 | 进展／结果 | Research Capture |', '| --- | --- | --- | --- | --- | --- | --- | --- |'];
+  const included = record => {
+    if (scope === 'all' || record.endedAt===null) return true;
+    const trade = candidate && Object.hasOwn(candidate.trades,record.id) && candidate.trades[record.id];
+    if (trade) {
+      const reviews=candidate.cards[record.symbol];
+      const eth=trade.fill?.day ?? reviews.find(row=>row.id===trade.review)?.day;
+      return eth===(reviews.at(-1)?.day ?? day);
+    }
+    return dateKey(record.registeredAt)===day || dateKey(record.endedAt)===day;
+  };
+  const rows = state.records.filter(included).sort((a,b) => b.registeredAt - a.registeredAt);
+  const lines = [`# 日内机会记录 · ${scope === 'all' ? '全部保留记录' : candidate ? '各品种当前 ETH 交易日' : day}`, '', `导出时间：${fullTime(now)}`, '', '> 仅手动任务记录；不读取行情、订单或成交。新机会选择即登记，HTML 入场与退出仅为人工确认时间；单笔退出或全部平仓分别结束目标交易。', '', '| 登记时间 | 品种 | 交易方向 | 机会 | 已确认关键位置 | 登记时偏见 / 市场结构 | 进展／结果 | Research Capture |', '| --- | --- | --- | --- | --- | --- | --- | --- |'];
   for (const record of rows) {
     const direction = DIRECTIONS[record.direction] || (record.direction === 'long' ? '做多' : '做空');
     const structure = ({ ...HTF_STRUCTURES_V2, ...HTF_STRUCTURES_V3, ...HTF_KEY_LEVELS, unjudged: '未判断', bullish: '多头', range: '震荡', bearish: '空头' })[record.structure3mAtRegistration] || record.structure3mAtRegistration;
-    lines.push(`| ${fullTime(record.registeredAt)} | ${record.symbol} | ${direction} | ${setupLabel(record.type)} | ${cell(record.zone ?? '—')} | 偏见：${intradayV6.dashboardBiases[record.biasAtRegistration]}<br>市场结构：${structure} | ${captureRecordProgress(record)} | ${researchSummary(record)} |`);
+    const trial = candidate && Object.hasOwn(candidate.trades,record.id) && candidate.trades[record.id];
+    const registrationBias=trial && !trial.plan ? '实际成交补记' : intradayV6.dashboardBiases[record.biasAtRegistration];
+    lines.push(`| ${fullTime(record.registeredAt)} | ${record.symbol} | ${direction} | ${setupLabel(record.type)} | ${cell(record.zone ?? '—')} | 偏见：${registrationBias}<br>市场结构：${structure} | ${captureRecordProgress(record)} | ${researchSummary(record)} |`);
   }
   if (!rows.length) lines.push('', '本范围内尚无已登记且仍保留的记录。');
   for (const record of rows) {
     const review = intradayV6.manualDecisionReview(record);
     if (!review.manualEvents.length) continue;
     lines.push('', `## ${record.symbol} · ${setupLabel(record.type)} · ${cell(record.id)}`, '', 'Manual Decision Truth；补录标记依据 HTML 确认时间，不代表已核对的券商成交时序。', '', '```json', JSON.stringify(review, null, 2), '```');
+  }
+  if (candidate) {
+    for (const record of rows) {
+      if (!Object.hasOwn(candidate.trades,record.id)) continue;
+      const trade=candidate.trades[record.id], reviews=candidate.cards[record.symbol];
+      lines.push('', `## V1.2.1 · ${record.symbol} · ${cell(record.id)}`, '', '```json',
+        JSON.stringify({ ...trade, registrationReview:reviews.find(row=>row.id===trade.review) ?? null,
+          fillReview:reviews.find(row=>row.id===trade.fill?.review) ?? null },null,2), '```');
+    }
   }
   return lines.concat(['', '---', '阶段起止时间和当前任务快照保存在完整 JSON 备份中。']).join('\n');
 }

@@ -35,7 +35,7 @@ export function assertJsonData(value, path = 'state', ancestors = new Set()) {
 // This is never persisted and never used as the V6 source of active records.
 export function singleRecordV5View(record) {
   const state = createV5Workspace(0);
-  const { exitCapture, ...businessRecord } = structuredClone(record);
+  const { exitCapture, actualFill121, candidate121, ...businessRecord } = structuredClone(record);
   // Projection is solely for frozen lifecycle/event validation and writers.
   // Never persist or return this type as V6 truth; the original record stays mtf_bof.
   if (record.type === 'mtf_bof') businessRecord.type = 'htf_bof';
@@ -49,7 +49,7 @@ export function singleRecordV5View(record) {
     state.cards[record.symbol].direction = record.direction;
     state.cards[record.symbol].opportunity = businessRecord;
   }
-  if (Object.hasOwn(record,'dailyBiasAtRegistration')) markBiasRecordView(state);
+  if (candidate121 || Object.hasOwn(record,'dailyBiasAtRegistration')) markBiasRecordView(state);
   return state;
 }
 

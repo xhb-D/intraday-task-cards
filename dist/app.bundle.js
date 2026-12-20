@@ -1944,10 +1944,13 @@ function activeTradesForSymbol(state, symbol) {
 
 function effectiveDirectionForSymbol(state, symbol) {
   const trades = activeTradesForSymbol(state, symbol), pending = activeOpportunityForSymbol(state, symbol);
-  const directions = new Set(trades.map(r => r.direction));
-  if (directions.size > 1 || trades.length && pending && pending.direction !== trades[0].direction) {
+  const planned = trades.filter(record=>!record.actualFill121);
+  const directions = new Set(planned.map(r => r.direction));
+  if (directions.size > 1 || planned.length && pending && pending.direction !== planned[0].direction) {
     throw Object.assign(new Error('活动记录交易方向冲突'), { code: 'V6_DIRECTION_CONFLICT', path: 'records' });
   }
+  const heldDirections = new Set(trades.map(record=>record.direction));
+  if (heldDirections.size > 1) return 'none';
   return trades[0]?.direction ?? pending?.direction ?? state.cards[symbol].direction;
 }
 
@@ -2086,7 +2089,7 @@ function assertJsonData(value, path = 'state', ancestors = new Set()) {
 // This is never persisted and never used as the V6 source of active records.
 function singleRecordV5View(record) {
   const state = createV5Workspace(0);
-  const { exitCapture, ...businessRecord } = structuredClone(record);
+  const { exitCapture, actualFill121, candidate121, ...businessRecord } = structuredClone(record);
   // Projection is solely for frozen lifecycle/event validation and writers.
   // Never persist or return this type as V6 truth; the original record stays mtf_bof.
   if (record.type === 'mtf_bof') businessRecord.type = 'htf_bof';
@@ -2100,7 +2103,7 @@ function singleRecordV5View(record) {
     state.cards[record.symbol].direction = record.direction;
     state.cards[record.symbol].opportunity = businessRecord;
   }
-  if (Object.hasOwn(record,'dailyBiasAtRegistration')) markBiasRecordView(state);
+  if (candidate121 || Object.hasOwn(record,'dailyBiasAtRegistration')) markBiasRecordView(state);
   return state;
 }
 
@@ -2289,20 +2292,68 @@ function chooseSetup(state, symbol, type, time = Date.now(), decision = null) {
     const pending = activeOpportunityForSymbol(next, symbol);
     if (pending?.type === type) return { changed: false, reason: 'same' };
     if (pending) { preflightTime(pending, time); closeRecord(next, pending, 'canceled', time); }
-    let id;
-    do { next.sequence += 1; id = `op-${next.sequence}-${time.toString(36)}`; } while (next.records.some(record => record.id === id));
-    const opportunity = { id, symbol, direction, type, zone: null, createdAt: time, registeredAt: time,
-      biasAtRegistration: card.bias, structure3mAtRegistration: card.structure3m, invalidReason: null, migrationReason: null,
-      enteredAt: null, endedAt: null, reason: null, attention: 'wait', stageSince: time,
-      stages: [{ state: 'wait', start: time, end: null }], researchCapture: { eventSequence: 0, manualEvents: [] }, exitCapture: null };
+    const opportunity = newOpportunity(next,symbol,type,direction,time,card.bias,card.structure3m);
     if (decision) {
       card.direction = direction;
       opportunity.dailyBiasAtRegistration = structuredClone(decision);
       opportunity.biasAtRegistration = decision.plans[decision.scheme === 'both' ? 'conservative' : decision.scheme].bias;
       opportunity.structure3mAtRegistration = 'unjudged';
     }
-    next.records.push(opportunity); return { changed: true, opportunity };
+    return { changed: true, opportunity };
   });
+}
+
+function newOpportunity(state,symbol,type,direction,time,bias,structure) {
+  let id;
+  do { state.sequence += 1; id = `op-${state.sequence}-${time.toString(36)}`; }
+  while (state.records.some(record => record.id === id));
+  const opportunity = { id, symbol, direction, type, zone: null, createdAt: time, registeredAt: time,
+    biasAtRegistration: bias, structure3mAtRegistration: structure, invalidReason: null, migrationReason: null,
+    enteredAt: null, endedAt: null, reason: null, attention: 'wait', stageSince: time,
+    stages: [{ state: 'wait', start: time, end: null }], researchCapture: { eventSequence: 0, manualEvents: [] }, exitCapture: null };
+  state.records.push(opportunity);
+  return opportunity;
+}
+
+function registerCandidateOpportunity(state,symbol,type,direction,bias,time) {
+  return transact(state,next=>{
+    assertSymbol(symbol);
+    if (!own(CREATABLE_SETUPS,type) || !['long','short'].includes(direction) ||
+        !own(BIASES,bias) || !safeTime(time)) fail('V6_CANDIDATE_INPUT_INVALID','opportunity');
+    if (activeOpportunityForSymbol(next,symbol) || activeTradesForSymbol(next,symbol).some(r=>r.direction!==direction))
+      return {changed:false,reason:'locked'};
+    const opportunity = newOpportunity(next,symbol,type,direction,time,bias,'unjudged');
+    opportunity.candidate121 = true;
+    next.cards[symbol].direction = direction;
+    return {changed:true,opportunity};
+  });
+}
+
+function recordActualFill121(state,symbol,type,direction,time,sourceId=null) {
+  return transact(state,next=>{
+    assertSymbol(symbol);
+    if (!own(CREATABLE_SETUPS,type) || !['long','short'].includes(direction) || !safeTime(time))
+      fail('V6_ACTUAL_FILL_INVALID','opportunity');
+    const source=sourceId===null ? null : recordFor(next,sourceId);
+    if (source) {
+      requirePending(source);
+      preflightTime(source,time);
+      if (source.symbol!==symbol || source.direction!==direction) fail('V6_ACTUAL_FILL_INVALID','opportunity');
+    }
+    // A legacy opportunity retains its original decision without fabricating an entry decision.
+    const opportunity=source?.candidate121 && source.type===type ? source :
+      newOpportunity(next,symbol,type,direction,time,'neutral','unjudged');
+    if (source && source!==opportunity) closeRecord(next,source,'canceled',time);
+    opportunity.candidate121 = true;
+    opportunity.actualFill121 = true;
+    openPosition(opportunity,time);
+    return {changed:true,opportunity};
+  });
+}
+
+function openPosition(record,time) {
+  record.stages.at(-1).end = time; record.enteredAt = time; record.stageSince = time;
+  record.stages.push({ state: 'position', start: time, end: null });
 }
 
 function setOpportunityStage(state, id, stage, time = Date.now()) {
@@ -2325,8 +2376,8 @@ function markEntered(state, id, time = Date.now(), confirmed = false, decision =
       if (decision.direction !== record.direction) return {changed:false,reason:'direction'};
       record.dailyBiasAtEntry = structuredClone(decision);
     }
-    record.stages.at(-1).end = time; record.enteredAt = time; record.stageSince = time;
-    record.stages.push({ state: 'position', start: time, end: null }); return { changed: true };
+    openPosition(record,time);
+    return { changed: true };
   });
 }
 
@@ -2456,7 +2507,7 @@ function switchBofManagement(state, id, to, submissionId, recordedAt = Date.now(
   return appendDecision(state, id, MANAGEMENT_SWITCH_EVENT, { from:'BOF',to }, submissionId, recordedAt);
 }
 
-return {isSetupAllowed,createWorkspace,changeBias,changeStructure,changeDirection,chooseSetup,setOpportunityStage,markEntered,endOpportunity,markTradeExited,markAllTradesExited,deleteRecord,recordInitialStop,correctInitialStop,recordBofToPb,revertBofToPb,recordEntryExpectation,correctEntryExpectation,updateHoldingExpectation,switchBofManagement,assertV6State,SCHEMA_VERSION,effectiveInitialStop,effectiveBofToPbEvent,derivedManagementState,researchSetupClass};
+return {isSetupAllowed,createWorkspace,changeBias,changeStructure,changeDirection,chooseSetup,registerCandidateOpportunity,recordActualFill121,setOpportunityStage,markEntered,endOpportunity,markTradeExited,markAllTradesExited,deleteRecord,recordInitialStop,correctInitialStop,recordBofToPb,revertBofToPb,recordEntryExpectation,correctEntryExpectation,updateHoldingExpectation,switchBofManagement,assertV6State,SCHEMA_VERSION,effectiveInitialStop,effectiveBofToPbEvent,derivedManagementState,researchSetupClass};
 })();
 v6Modules["src/intraday-v6/migration.js"] = (() => {
 const { ORDER, assertState: assertV5State, recordSnapshot } = v6Modules["src/model.js"];
@@ -2505,13 +2556,13 @@ return {migrateV5ToV6};
 })();
 v6Modules["src/intraday-v6/index.js"] = (() => {
 const { entryExpectation, expectationHistory, currentHoldingExpectation, holdingExpectationHistory, expectationTimingLabel, manualDecisionReview, HOLDING_EXPECTATION_STATES, EXPECTATION_LIMIT, currentManagement, manualDecisionTimeline } = v6Modules["src/intraday-v6/expectations.js"];
-const { isSetupAllowed, createWorkspace, changeBias, changeStructure, changeDirection, chooseSetup, setOpportunityStage, markEntered, endOpportunity, markTradeExited, markAllTradesExited, deleteRecord, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb, recordEntryExpectation, correctEntryExpectation, updateHoldingExpectation, switchBofManagement } = v6Modules["src/intraday-v6/model.js"];
+const { isSetupAllowed, createWorkspace, changeBias, changeStructure, changeDirection, chooseSetup, registerCandidateOpportunity, recordActualFill121, setOpportunityStage, markEntered, endOpportunity, markTradeExited, markAllTradesExited, deleteRecord, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb, recordEntryExpectation, correctEntryExpectation, updateHoldingExpectation, switchBofManagement } = v6Modules["src/intraday-v6/model.js"];
 const { assertV6State, singleRecordV5View } = v6Modules["src/intraday-v6/validation.js"];
 const { activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, archivedRecords } = v6Modules["src/intraday-v6/queries.js"];
 const { migrateV5ToV6 } = v6Modules["src/intraday-v6/migration.js"];
 const { createBiasBoard, upgradeBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission, isPermissionAvailable } = v6Modules["src/intraday-v6/daily-bias.js"];
 // Production facade keeps frozen M1 module scopes and the legacy migration scope separate.
-const intradayV6 = Object.freeze({ createBiasBoard, upgradeBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission, isPermissionAvailable, switchBofManagement, currentManagement, manualDecisionTimeline, archivedRecords, singleRecordV5View, entryExpectation, expectationHistory, currentHoldingExpectation, holdingExpectationHistory, expectationTimingLabel, manualDecisionReview, HOLDING_EXPECTATION_STATES, EXPECTATION_LIMIT, isSetupAllowed, createWorkspace, assertV6State, changeBias, changeStructure, changeDirection, chooseSetup, setOpportunityStage, markEntered, endOpportunity, markTradeExited, markAllTradesExited, deleteRecord, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb, recordEntryExpectation, correctEntryExpectation, updateHoldingExpectation, activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, migrateV5ToV6 });
+const intradayV6 = Object.freeze({ createBiasBoard, upgradeBiasBoard, validateBiasBoard, executionChoices, decisionSnapshot, dashboardBiases, schemeNames, permissions, samePermission, isPermissionAvailable, switchBofManagement, currentManagement, manualDecisionTimeline, archivedRecords, singleRecordV5View, entryExpectation, expectationHistory, currentHoldingExpectation, holdingExpectationHistory, expectationTimingLabel, manualDecisionReview, HOLDING_EXPECTATION_STATES, EXPECTATION_LIMIT, isSetupAllowed, createWorkspace, assertV6State, changeBias, changeStructure, changeDirection, chooseSetup, registerCandidateOpportunity, recordActualFill121, setOpportunityStage, markEntered, endOpportunity, markTradeExited, markAllTradesExited, deleteRecord, recordInitialStop, correctInitialStop, recordBofToPb, revertBofToPb, recordEntryExpectation, correctEntryExpectation, updateHoldingExpectation, activeOpportunityForSymbol, activeTradesForSymbol, effectiveDirectionForSymbol, recordLifecycleState, migrateV5ToV6 });
 
 return {intradayV6};
 })();
@@ -2566,20 +2617,41 @@ function deserialize(raw) {
   validateEnvelope(envelope); return envelope;
 }
 
-function exportMarkdown(state, scope = 'today', now = Date.now()) {
+function exportMarkdown(state, scope = 'today', now = Date.now(), candidate = null) {
   intradayV6.assertV6State(state); const day = dateKey(now);
-  const rows = state.records.filter(record => scope === 'all' || record.endedAt === null || dateKey(record.registeredAt) === day || (record.endedAt !== null && dateKey(record.endedAt) === day)).sort((a,b) => b.registeredAt - a.registeredAt);
-  const lines = [`# 日内机会记录 · ${scope === 'all' ? '全部保留记录' : day}`, '', `导出时间：${fullTime(now)}`, '', '> 仅手动任务记录；不读取行情、订单或成交。新机会选择即登记，HTML 入场与退出仅为人工确认时间；单笔退出或全部平仓分别结束目标交易。', '', '| 登记时间 | 品种 | 交易方向 | 机会 | 已确认关键位置 | 登记时偏见 / 市场结构 | 进展／结果 | Research Capture |', '| --- | --- | --- | --- | --- | --- | --- | --- |'];
+  const included = record => {
+    if (scope === 'all' || record.endedAt===null) return true;
+    const trade = candidate && Object.hasOwn(candidate.trades,record.id) && candidate.trades[record.id];
+    if (trade) {
+      const reviews=candidate.cards[record.symbol];
+      const eth=trade.fill?.day ?? reviews.find(row=>row.id===trade.review)?.day;
+      return eth===(reviews.at(-1)?.day ?? day);
+    }
+    return dateKey(record.registeredAt)===day || dateKey(record.endedAt)===day;
+  };
+  const rows = state.records.filter(included).sort((a,b) => b.registeredAt - a.registeredAt);
+  const lines = [`# 日内机会记录 · ${scope === 'all' ? '全部保留记录' : candidate ? '各品种当前 ETH 交易日' : day}`, '', `导出时间：${fullTime(now)}`, '', '> 仅手动任务记录；不读取行情、订单或成交。新机会选择即登记，HTML 入场与退出仅为人工确认时间；单笔退出或全部平仓分别结束目标交易。', '', '| 登记时间 | 品种 | 交易方向 | 机会 | 已确认关键位置 | 登记时偏见 / 市场结构 | 进展／结果 | Research Capture |', '| --- | --- | --- | --- | --- | --- | --- | --- |'];
   for (const record of rows) {
     const direction = DIRECTIONS[record.direction] || (record.direction === 'long' ? '做多' : '做空');
     const structure = ({ ...HTF_STRUCTURES_V2, ...HTF_STRUCTURES_V3, ...HTF_KEY_LEVELS, unjudged: '未判断', bullish: '多头', range: '震荡', bearish: '空头' })[record.structure3mAtRegistration] || record.structure3mAtRegistration;
-    lines.push(`| ${fullTime(record.registeredAt)} | ${record.symbol} | ${direction} | ${setupLabel(record.type)} | ${cell(record.zone ?? '—')} | 偏见：${intradayV6.dashboardBiases[record.biasAtRegistration]}<br>市场结构：${structure} | ${captureRecordProgress(record)} | ${researchSummary(record)} |`);
+    const trial = candidate && Object.hasOwn(candidate.trades,record.id) && candidate.trades[record.id];
+    const registrationBias=trial && !trial.plan ? '实际成交补记' : intradayV6.dashboardBiases[record.biasAtRegistration];
+    lines.push(`| ${fullTime(record.registeredAt)} | ${record.symbol} | ${direction} | ${setupLabel(record.type)} | ${cell(record.zone ?? '—')} | 偏见：${registrationBias}<br>市场结构：${structure} | ${captureRecordProgress(record)} | ${researchSummary(record)} |`);
   }
   if (!rows.length) lines.push('', '本范围内尚无已登记且仍保留的记录。');
   for (const record of rows) {
     const review = intradayV6.manualDecisionReview(record);
     if (!review.manualEvents.length) continue;
     lines.push('', `## ${record.symbol} · ${setupLabel(record.type)} · ${cell(record.id)}`, '', 'Manual Decision Truth；补录标记依据 HTML 确认时间，不代表已核对的券商成交时序。', '', '```json', JSON.stringify(review, null, 2), '```');
+  }
+  if (candidate) {
+    for (const record of rows) {
+      if (!Object.hasOwn(candidate.trades,record.id)) continue;
+      const trade=candidate.trades[record.id], reviews=candidate.cards[record.symbol];
+      lines.push('', `## V1.2.1 · ${record.symbol} · ${cell(record.id)}`, '', '```json',
+        JSON.stringify({ ...trade, registrationReview:reviews.find(row=>row.id===trade.review) ?? null,
+          fillReview:reviews.find(row=>row.id===trade.fill?.review) ?? null },null,2), '```');
+    }
   }
   return lines.concat(['', '---', '阶段起止时间和当前任务快照保存在完整 JSON 备份中。']).join('\n');
 }
@@ -2604,6 +2676,324 @@ function captureRecordProgress(record) {
 
 function captureMigrationMessage(error) {
   return ({ ACTIVE_RECORD_CONFLICT_IN_V5: '活动任务与历史记录冲突', V5_ZONE_DRAFT_REQUIRES_REVIEW: '未确认的位置草稿需要人工检查', V6_MIGRATION_CANDIDATE_INVALID: '旧记录的时间或结构无法安全升级', INVALID_V5_STATE: '旧版交易数据未通过校验', REVISION_CONFLICT: '其他页面已修改存档，请刷新后重新确认', PRE_UPGRADE_SNAPSHOT_FAILED: '升级前备份无法保存', CANONICAL_UPGRADE_FAILED: '升级写入失败，原存档已恢复', UPGRADE_ROLLBACK_FAILED: '无法确认升级回滚，请导出原始数据检查' })[error?.code] || '存档无法安全读取或升级';
+}
+
+
+// V1.2.1 is an isolated, manual candidate. V6 retains the trade lifecycle and IDs.
+const bias121 = (() => {
+  const symbols = ['CL', 'GC', 'ES'];
+  const priorSymbols = ['CL', 'ES'];
+  const biases = { bullish: '偏多', neutral: '无偏见', bearish: '偏空' };
+  const sides = { long: '等低多', short: '等高空', none: '暂不选边' };
+  const transitions = { manual: '人工判断', carry: '沿用昨日收尾优势', balance: '盘前均衡', hold: '保留上次判断', full: '30M 推动、整体越界与外侧接受', back: '重返昨日主区并重新接受', inside: '区内原优势消失', restore: '同日恢复原方向', failed: '提前恢复失败', unknown: '资料待核' };
+  const periods = { '5M': '5M', '30M': '30M', auction: '关键位拍卖', data: '资料', risk: '风控／无人管理' };
+  const setupNames = { spb: 'SPB · 顺势回调', cpb: 'CPB · 充分回调', bof: 'BOF · 突破失败' };
+  const positions = { wait: '等位置', signal: '等接管', expired: '放弃本次', review: '复核位置与触发' };
+  const contexts = { pullback: '顺势回调', return: '边缘回归', trend: '改做延续', failure: '突破失败' };
+  const checks = {
+    push: '已收 30M 有效推动', beyond: '整体越过昨日主区边界', accept: '边界外新增成交并接受',
+    reenter: '重返区内并重新接受', reject: '反弹未拿回昨日 POC', balance: '主区另一侧持续成交并重新均衡',
+    close: '已收 30M 顺向强推并收在边界外', follow: '继续拓展，或回测守住后再推',
+    failed: '退回旧区且再攻拿不回边界'
+  };
+  const permittedSide = { bullish: 'long', bearish: 'short' };
+  const token = (value, options) => typeof value === 'string' && Object.hasOwn(options, value);
+  const shape = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+  const string = (value, required = false) => typeof value === 'string' && value === value.trim() &&
+    value.length <= 480 && (!required || value.length > 0);
+  const time = value => Number.isSafeInteger(value) && value > 0 && value < 8e15;
+  const day = value => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+  const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+  function require121(ok, message) {
+    if (!ok) throw Object.assign(new Error(message), { code: 'BIAS121_INVALID' });
+  }
+  const create = () => ({ version: 1, cards: Object.fromEntries(symbols.map(symbol=>[symbol,[]])), trades: {}, orders: [] });
+  const latest = (board, symbol) => board?.cards[symbol]?.at(-1) ?? null;
+  const sideLabel = row => row?.bias === 'bullish' ? '只找多' : row?.bias === 'bearish' ? '只找空' : sides[row?.side ?? 'none'];
+  const biasLabel = row => row?.bias ? biases[row.bias] : '待核';
+  const openOrders = (board, symbol) => (board?.orders ?? []).filter(order => order.symbol === symbol && !order.closed);
+  const activePauses = row => row?.pauses ?? [];
+  function gate(row) {
+    if (!row || row.quality !== 'ready') return '资料待核';
+    if (row.pauses.length) return '暂停新仓';
+    if (row.side === 'none') return '暂不选边';
+    return '';
+  }
+  function validateReference(ref, tradeDay) {
+    require121(shape(ref, ['priorDay','contract','method','low','high','poc','source']) &&
+      day(ref.priorDay) && ref.priorDay < tradeDay && string(ref.contract,true) && string(ref.source,true) &&
+      ['main','last'].includes(ref.method) && [ref.low,ref.high,ref.poc].every(Number.isFinite) &&
+      ref.low < ref.high && (ref.method === 'last' || ref.poc >= ref.low && ref.poc <= ref.high),
+      '请核对上一完整 ETH、同一合约、主区上下沿、POC 和画区依据。');
+  }
+  function evidenceFor(row, expected) {
+    require121(expected.every(key => row.proof.includes(key)) && string(row.basis,true), '请逐项核对当时可见的证据，并写下依据。');
+  }
+  function validateReview(rows, row) {
+    const before = rows.at(-1);
+    require121(shape(row,['id','day','asOf','recordedAt','event','bias','side','quality','rule','proof','proofAt','reference','today','merged','position','basis','invalidated','gained','next','pauses','note']) &&
+      row.id === 'r' + (rows.length+1) && day(row.day) && time(row.asOf) && time(row.recordedAt) && row.asOf <= row.recordedAt &&
+      ['review','unchanged','pause','release'].includes(row.event) && (row.bias === null || token(row.bias,biases)) &&
+      token(row.side,sides) && ['ready','unknown'].includes(row.quality) && token(row.rule,transitions) && token(row.position,positions) &&
+      ['today','merged','basis','invalidated','gained','next','note'].every(key => string(row[key])) &&
+      Array.isArray(row.proof) && new Set(row.proof).size === row.proof.length && row.proof.every(key => token(key,checks)) && shape(row.proofAt,row.proof) &&
+      Object.values(row.proofAt).every(at=>time(at) && at<=row.asOf) &&
+      Array.isArray(row.pauses) && new Set(row.pauses.map(item=>item.id)).size === row.pauses.length,
+      '复核记录格式不正确。');
+    require121(!before || row.day >= before.day && row.asOf >= before.asOf && row.recordedAt >= before.recordedAt,
+      '交易日和判断时点须按顺序记录。以完整 ETH 归属为准。');
+    require121((row.bias === null ? row.side === 'none' && row.quality === 'unknown' : row.bias === 'neutral' || row.side === permittedSide[row.bias]),
+      '观察方向与偏见冲突。');
+    if (row.reference !== null) validateReference(row.reference, row.day);
+    for (const pause of row.pauses) {
+      require121(shape(pause,['id','period','reason','until']) && string(pause.id,true) && token(pause.period,periods) &&
+        string(pause.reason,true) && string(pause.until,true), '每项暂停须有周期、原因和解除条件。');
+    }
+
+    if (row.event !== 'review') {
+      require121(before && Object.keys(row).filter(key=>!['id','asOf','recordedAt','event','pauses','note'].includes(key))
+        .every(key=>same(row[key],before[key])), '快速操作不能改变上一条判断。');
+      if (row.event === 'pause') require121(row.pauses.length === before.pauses.length+1 &&
+        same(row.pauses.slice(0,-1),before.pauses) && row.pauses.at(-1).id === row.id, '暂停只能逐项添加。');
+      if (row.event === 'release') require121(row.note && row.pauses.length === before.pauses.length-1 &&
+        same(before.pauses.filter(item=>row.pauses.some(pause=>pause.id===item.id)),row.pauses), '逐项解除暂停并记录已出现的反证。');
+      if (row.event === 'unchanged') require121(same(row.pauses,before.pauses) && row.note === '', '复核无变化必须保留全部暂停。');
+      return;
+    }
+
+    const newDay = !before || row.day !== before.day;
+    require121(same(row.pauses,before?.pauses ?? []), '用单项暂停操作更改新仓限制。');
+    if (row.rule === 'manual') {
+      require121(row.proof.length===0, '人工判断不附加未经确认的证据。');
+      if (row.quality==='unknown')
+        require121(row.bias===(newDay?null:before.bias) && row.side===(newDay?'none':before.side), '待核时保留原观察方向。');
+      return;
+    }
+    if (row.quality === 'ready') require121(row.reference && row.bias && row.basis && row.next, '请填写主区、判断依据和下次复核。');
+    if (!newDay && before.reference && !same(row.reference,before.reference)) {
+      require121(row.reference && row.note, '修正昨日主区时请记录原边界为何有误。');
+    }
+    if (row.quality === 'unknown') {
+      require121(row.rule === 'unknown' && row.bias === (newDay ? null : before.bias) &&
+        row.side === (newDay ? 'none' : before.side) && row.basis && row.next,
+        '待核保留同日上一可靠方向，并记录缺什么、下次核对什么。');
+      return;
+    }
+
+    const former = newDay ? null : before.bias;
+    const sideChanged = !newDay && row.side !== before.side;
+    const biasChanged = former && former !== row.bias;
+    if (biasChanged || sideChanged && before.side !== 'none') require121(row.invalidated, '请说明上次依据哪里失效。');
+    if ((biasChanged || sideChanged) && row.side !== 'none') require121(row.gained, '请说明现方向攻下并守住了哪里。');
+    if (row.rule === 'hold') require121(!newDay && former === row.bias, '保留判断不能改写偏见。');
+    else if (row.rule === 'carry') require121(newDay && permittedSide[row.bias] && row.basis, '沿用昨日优势只适用于盘前首判。');
+    else if (row.rule === 'balance') require121((newDay || former === null) && row.bias === 'neutral' && row.side === 'none', '首判均衡从不选边开始。');
+    else if (row.rule === 'full') {
+      require121(permittedSide[row.bias] && former !== row.bias, '完整定向或反转须建立新的单向偏见。');
+      evidenceFor(row,['push','beyond','accept']);
+      require121(row.proofAt.accept>=row.proofAt.beyond, '外侧新增接受的可知时间不能早于整体越界。');
+    } else if (['back','inside','failed'].includes(row.rule)) {
+      require121(permittedSide[former] && row.bias === 'neutral', '撤回中性需要同日已有单向偏见。');
+      if (row.rule === 'back') evidenceFor(row,['push','reenter']);
+      if (row.rule === 'inside') evidenceFor(row,['push','reject','balance']);
+      if (row.rule === 'failed') {
+        require121(rows.findLast(item=>item.day===row.day && item.event==='review' && !['hold','unknown'].includes(item.rule))?.rule === 'restore',
+          '只有提前恢复后才能登记该恢复失败。');
+        evidenceFor(row,['failed']);
+      }
+    } else if (row.rule === 'restore') {
+      const prior = rows.findLast(item=>item.day===row.day && permittedSide[item.bias]);
+      require121(former === 'neutral' && prior?.bias === row.bias, '提前恢复仅可恢复同日最近一次撤回中性的原方向。');
+      evidenceFor(row,['close','follow']);
+      require121(row.proofAt.follow>=row.proofAt.close, '突破跟进的时点不能早于已收 30M。');
+    } else require121(false, '请按当前偏见选择对应的复核依据。');
+  }
+
+  function append(board,symbol,fields,recordedAt = Date.now()) {
+    const rows = board.cards[symbol], before = rows.at(-1);
+    const row = { ...fields, id: 'r' + (rows.length+1), recordedAt, pauses: before?.pauses ?? [] };
+    validateReview(rows,row);
+    rows.push(structuredClone(row));
+    return row;
+  }
+  function recordManualBias(board,symbol,{bias,side,basis,tradeDay},recordedAt) {
+    require121(bias==='unknown' || token(bias,biases), '请选择 30M 偏见。');
+    const previous=latest(board,symbol);
+    const currentDay=tradeDay || previous?.day || new Date(recordedAt+28800000).toISOString().slice(0,10);
+    if (tradeDay && previous) require121(tradeDay>previous.day, '请选择之后的交易日。');
+    const sameDay=previous?.day===currentDay ? previous : null;
+    const unknown=bias==='unknown';
+    return append(board,symbol,{
+      day:currentDay,asOf:Math.floor(recordedAt/1000)*1000,event:'review',
+      bias:unknown ? sameDay?.bias ?? null : bias,
+      side:unknown ? sameDay?.side ?? 'none' : permittedSide[bias] ?? side,
+      quality:unknown ? 'unknown' : 'ready',rule:'manual',proof:[],proofAt:{},
+      reference:null,today:'',merged:'',position:sameDay?.position ?? 'wait',
+      basis,invalidated:'',gained:'',next:'',note:''
+    },recordedAt);
+  }
+
+  function quick(board,symbol,event,data,recordedAt = Date.now()) {
+    const rows = board.cards[symbol], before = rows.at(-1);
+    require121(before, '请先填写盘前首判。');
+    const row = { ...before, event, id:'r'+(rows.length+1), asOf: data.asOf ?? recordedAt, recordedAt, note:'' };
+    if (event === 'pause') row.pauses = [...before.pauses, {id:row.id,period:data.period,reason:data.reason,until:data.until}];
+    if (event === 'release') {
+      row.pauses = before.pauses.filter(item=>item.id !== data.id);
+      row.note = data.note;
+    }
+    validateReview(rows,row);
+    rows.push(structuredClone(row));
+    return row;
+  }
+
+  function validatePlan(plan) {
+    require121(shape(plan, ['kind','zone','target','invalidation','space','evidence','retryOf','recordedAt','asOf']) &&
+      token(plan.kind,contexts) && [plan.zone,plan.target,plan.invalidation].every(value=>string(value,true)) &&
+      plan.space === 'enough' && string(plan.evidence,plan.kind === 'trend' || plan.retryOf !== null) &&
+      (plan.retryOf === null || string(plan.retryOf,true)) && time(plan.asOf) && time(plan.recordedAt) && plan.asOf <= plan.recordedAt,
+      '请说明位置、最近合理目标和失效位，确认剩余空间。延续或同区再试须写独立新依据。');
+  }
+  function makePlan(board,symbol,fields,recordedAt = Date.now()) {
+    const row = latest(board,symbol);
+    require121(!gate(row), gate(row) || '');
+    const prior = Object.entries(board.trades).findLast(([,trade])=>trade.symbol===symbol &&
+      trade.review && trade.plan?.zone.toLocaleLowerCase()===fields.zone.toLocaleLowerCase());
+    const plan = {...fields, recordedAt, retryOf:prior?.[0] ?? null};
+    validatePlan(plan);
+    require121(plan.asOf >= row.asOf, '机会判断不能早于引用的复核。');
+    if (row.position === 'expired') require121(plan.evidence, '原机会已过期。请为新机会提供独立证据。');
+    if (prior) require121(plan.evidence !== prior[1].plan.evidence, '同区再试需要上次以后出现的新证据。');
+    return plan;
+  }
+  function validateFill(fill, trade, record) {
+    require121(shape(fill,['kind','review','day','asOf','recordedAt','trigger','note','source']) && day(fill.day) &&
+      ['plan','actual'].includes(fill.kind) && ['confirmed','unknown'].includes(fill.trigger) &&
+      time(fill.asOf) && time(fill.recordedAt) && fill.asOf <= fill.recordedAt &&
+      string(fill.note,true) && (fill.source === null || string(fill.source,true)) &&
+      record.enteredAt === fill.recordedAt && (!trade.plan || fill.asOf >= trade.plan.asOf),
+      '成交时点、触发依据或关联记录无效。');
+  }
+  function validate(board, records) {
+    require121(shape(board,['version','cards','trades','orders']) && board.version === 1 &&
+      (shape(board.cards,symbols) || shape(board.cards,priorSymbols)) && board.trades && typeof board.trades==='object' && !Array.isArray(board.trades) &&
+      Array.isArray(board.orders), 'V1.2.1 存档格式无效。');
+    for (const rows of Object.values(board.cards)) {
+      const prefix = [];
+      require121(Array.isArray(rows), '复核记录列表无效。');
+      for (const row of rows) { validateReview(prefix,row); prefix.push(row); }
+    }
+    const lookup=new Map(records.map(record=>[record.id,record]));
+    const getRow=(symbol,id)=>board.cards[symbol]?.find(row=>row.id===id);
+    for (const [id,trade] of Object.entries(board.trades)) {
+      const record=lookup.get(id);
+      require121(shape(trade,['symbol','review','plan','fill']) && Object.hasOwn(board.cards,trade.symbol) && record?.symbol===trade.symbol && record.candidate121===true,
+        '候选机会缺少对应的 V6 记录。');
+      if (trade.plan !== null) {
+        const row=getRow(trade.symbol,trade.review);
+        validatePlan(trade.plan);
+        require121(row && !gate(row) && row.side===record.direction && row.asOf<=trade.plan.asOf &&
+          trade.plan.recordedAt===record.registeredAt && (!trade.plan.retryOf ||
+            trade.plan.retryOf!==id && board.trades[trade.plan.retryOf]?.symbol===trade.symbol), '机会快照或重入关联无效。');
+      } else require121(trade.review===null && trade.fill?.kind==='actual', '缺少机会或真实成交依据。');
+      require121(Boolean(trade.fill)===(record.enteredAt!==null), '缺少成交事实或成交记录。');
+      if (trade.fill) {
+        validateFill(trade.fill,trade,record);
+        const row=trade.fill.review===null ? null : getRow(trade.symbol,trade.fill.review);
+        require121(trade.fill.review===null || row && row.day===trade.fill.day && row.asOf<=trade.fill.asOf, '成交判断引用了当时尚未知的复核。');
+        require121(trade.fill.kind!=='plan' || trade.plan && row && !gate(row) && row.side===record.direction &&
+          trade.fill.trigger==='confirmed', '按计划入场需要当时许可和已核触发。');
+        if (trade.fill.source) require121(lookup.get(trade.fill.source)?.symbol===trade.symbol, '成交关联机会无效。');
+      }
+    }
+    for (const record of records.filter(item=>item.candidate121))
+      require121(Object.hasOwn(board.trades,record.id) &&
+        Boolean(record.actualFill121)===(board.trades[record.id].fill?.kind==='actual'), '候选交易缺少关联的机会或补记事实。');
+    const ids=new Set();
+    for (const order of board.orders) {
+      require121(shape(order,['id','symbol','side','trade','note','day','asOf','recordedAt','closed']) && day(order.day) && string(order.id,true) &&
+        !ids.has(order.id) && Object.hasOwn(board.cards,order.symbol) && ['long','short'].includes(order.side) &&
+        string(order.note,true) && time(order.asOf) && time(order.recordedAt) && order.asOf<=order.recordedAt &&
+        (order.trade===null || lookup.get(order.trade)?.symbol===order.symbol && lookup.get(order.trade)?.direction===order.side),
+        '挂单记录或关联机会无效。');
+      ids.add(order.id);
+      if (order.closed!==null) require121(shape(order.closed,['kind','at','trade','note']) && time(order.closed.at) &&
+        order.closed.at>=order.recordedAt && string(order.closed.note) &&
+        (order.closed.kind==='canceled' && order.closed.trade===null || order.closed.kind==='filled' &&
+          lookup.get(order.closed.trade)?.symbol===order.symbol && lookup.get(order.closed.trade)?.direction===order.side &&
+          lookup.get(order.closed.trade)?.enteredAt===order.closed.at), '挂单结束记录无效。');
+    }
+    return board;
+  }
+  return {symbols,biases,sides,positions,transitions,setupNames,checks,contexts,periods,create,latest,biasLabel,sideLabel,
+    openOrders,activePauses,gate,append,recordManualBias,quick,makePlan,validate,require121};
+})();
+
+
+
+function applyBias121(unified, symbol, action, fields, at) {
+  const {require121:require} = bias121;
+  require(bias121.symbols.includes(symbol), '此品种不使用候选流程。');
+  const board = unified.sections.bias121 ??= bias121.create();
+  board.cards[symbol] ??= [];
+  const capture = unified.sections.intraday.state;
+  const row = bias121.latest(board,symbol);
+  const pending = intradayV6.activeOpportunityForSymbol(capture,symbol);
+  const existing = pending && Object.hasOwn(board.trades,pending.id) ? board.trades[pending.id] : null;
+  if (action === 'manual-bias') { bias121.recordManualBias(board,symbol,fields,at); return; }
+  if (action === 'review') { bias121.append(board,symbol,fields,at); return; }
+  if (['unchanged','pause','release'].includes(action)) { bias121.quick(board,symbol,action,fields,at); return; }
+  if (action === 'plan') {
+    const {type,...input} = fields;
+    const plan = bias121.makePlan(board,symbol,input,at);
+    const registered = intradayV6.registerCandidateOpportunity(capture,symbol,type,row.side,row.bias,at);
+    require(registered.changed, '已有待入场机会或相反持仓，请先处理后再登记。');
+    board.trades[registered.opportunity.id] = {symbol,review:row.id,plan,fill:null};
+    return registered.opportunity.id;
+  }
+  if (action === 'order') {
+    const linked = fields.link && pending;
+    require(!fields.link || linked && pending.id===fields.link && pending.direction===fields.side, '关联机会已变化，请重新选择。');
+    const id = 'order-' + (board.orders.length+1);
+    board.orders.push({id,symbol,side:fields.side,trade:linked ? pending.id : null,
+      note:fields.note,day:fields.day || row?.day,asOf:fields.asOf,recordedAt:at,closed:null});
+    return;
+  }
+
+  const order = fields.order ? bias121.openOrders(board,symbol).find(item=>item.id===fields.order) : null;
+  require(!fields.order || order, '挂单状态已变化，请重新核对。');
+  if (action === 'cancel-order') {
+    require(order && fields.note, '请核对已撤单，并填写原因。');
+    order.closed={kind:'canceled',at,trade:null,note:fields.note};
+    return;
+  }
+  const linked = fields.source ? pending : null;
+  require(!fields.source || linked?.id===fields.source && linked.direction===fields.side, '关联机会或方向已变化，请重新核对。');
+  require(!order || order.side===fields.side && fields.asOf>=order.asOf && (!order.trade || order.trade===linked?.id ||
+    capture.records.some(record=>record.id===order.trade && record.endedAt!==null)), '成交需符合原挂单方向、时间与机会归属。');
+  const day=fields.day || order?.day || row?.day;
+  require(day, '请选择实际成交所属的完整 ETH 交易日。');
+  const asOfReview = board.cards[symbol].findLast(item=>item.day===day && item.asOf<=fields.asOf);
+  let id;
+  if (action==='fill-plan') {
+    require(existing?.plan && linked && linked.type===fields.type && row===asOfReview && !bias121.gate(row) &&
+      row.side===linked.direction && fields.trigger==='confirmed' &&
+      !intradayV6.activeTradesForSymbol(capture,symbol).some(record=>record.direction!==linked.direction),
+      '当前许可或触发不满足原计划。已发生的成交请走「补记实际成交」。');
+    require(intradayV6.markEntered(capture,linked.id,at,true).changed, '当前机会无法确认入场。');
+    id = linked.id;
+  } else {
+    require(action==='fill-actual', '无法识别仓单操作。');
+    id = intradayV6.recordActualFill121(capture,symbol,fields.type,fields.side,at,linked?.id ?? null).opportunity.id;
+  }
+  const trade = Object.hasOwn(board.trades,id) ? board.trades[id] : {symbol,review:null,plan:null,fill:null};
+  trade.fill={kind:action==='fill-plan'?'plan':'actual',review:asOfReview?.id ?? null,day,asOf:fields.asOf,recordedAt:at,
+    trigger:fields.trigger,note:fields.note,source:linked?.id ?? order?.trade ?? null};
+  board.trades[id]=trade;
+  if (order) order.closed={kind:'filled',at,trade:id,note:fields.note};
+  return id;
 }
 
 
@@ -2836,6 +3226,7 @@ function mountReview({storage,read,save,current,blocker,host,cards,rows,escape})
 
 
 const UNIFIED_KEY = 'trading-control-center:v1';
+const PRE_BIAS121_KEY = 'trading-control-center:v1:before-bias121';
 const PRE_REVIEW_KEY = 'trading-control-center:v1:before-review';
 const PRE_IMPORT_KEY = 'trading-control-center:v1:pre-import';
 const PRE_UPGRADE_KEY = 'trading-control-center:v1:pre-upgrade';
@@ -2950,20 +3341,24 @@ function withBiasBoard(value, demo = false) {
   validateUnified(value);
   return {...value,schemaVersion:3,sections:{...value.sections,dailyBias:intradayV6.createBiasBoard(value.sections.intraday.state.cards,demo)}};
 }
-function validateUnified(value) {
+function validateUnified(value, candidate = false) {
   if (value?.schemaVersion === 3) {
     validateEnvelopeHeader(value,3);
-    const extra = Object.hasOwn(value.sections,'review');
-    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias',...(extra?['review']:[])],'sections');
-    if (extra) reviewModel.validate(value.sections.review);
+    const extra = ['review','bias121'].filter(key=>Object.hasOwn(value.sections,key));
+    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias',...extra],'sections');
+    if (extra.includes('bias121')) bias121.validate(value.sections.bias121,value.sections.intraday.state.records);
+    if (extra.includes('review')) reviewModel.validate(value.sections.review);
     intradayV6.validateBiasBoard(value.sections.dailyBias);
-    const {dailyBias,review,...sections} = value.sections;
-    return validateUnified({...value,schemaVersion:2,sections});
+    const {dailyBias,review,bias121: candidate,...sections} = value.sections;
+    return validateUnified({...value,schemaVersion:2,sections},Boolean(candidate));
   }
   validateEnvelopeHeader(value, 2);
   exactKeys(value.sections, ['intraday', 'riskManager', 'chime'], 'sections');
   exactKeys(value.sections.intraday, ['app', 'schemaVersion', 'savedAt', 'state', 'timezone'], 'sections.intraday');
-  validateEnvelope(value.sections.intraday); intradayV6.assertV6State(value.sections.intraday?.state); validateRisk(value.sections.riskManager); validateChime(value.sections.chime); validatePreferences(value.preferences); return true;
+  validateEnvelope(value.sections.intraday); intradayV6.assertV6State(value.sections.intraday?.state); validateRisk(value.sections.riskManager); validateChime(value.sections.chime); validatePreferences(value.preferences);
+  if (!candidate && value.sections.intraday.state.records.some(record=>record.candidate121))
+    fail('缺少候选成交事实记录','sections.bias121','BIAS121_INVALID');
+  return true;
 }
 
 function migrateUnified(value, { migratedAt = Date.now() } = {}) {
@@ -3133,6 +3528,10 @@ function commitUnified(storage, state, { preImport = false, expectedRaw } = {}) 
   let prior;
   try { prior = storage.getItem(UNIFIED_KEY); } catch (cause) { throw Object.assign(new Error('读取统一存档失败'), { code: 'STORAGE_READ_FAILED', cause }); }
   if (expectedRaw !== undefined && prior !== expectedRaw) throw Object.assign(new Error('导入确认期间存档已被其他页面修改'), { code: 'REVISION_CONFLICT' });
+  if (state.sections.bias121 && prior && !JSON.parse(prior).sections?.bias121 && storage.getItem(PRE_BIAS121_KEY) === null) {
+    storage.setItem(PRE_BIAS121_KEY,prior);
+    if (storage.getItem(PRE_BIAS121_KEY) !== prior) throw Object.assign(new Error('候选升级前快照回读失败'), {code:'PRE_UPGRADE_SNAPSHOT_FAILED'});
+  }
   // Old clients validate an exact list of sections. Preserve the pre-review archive once.
   if (state.sections.review && prior && !JSON.parse(prior).sections?.review && storage.getItem(PRE_REVIEW_KEY) === null) {
     storage.setItem(PRE_REVIEW_KEY,prior);
@@ -3164,6 +3563,45 @@ function commitUnified(storage, state, { preImport = false, expectedRaw } = {}) 
       code: rolledBack ? 'CANONICAL_WRITE_FAILED' : 'POST_WRITE_MISMATCH', cause, rolledBack
     });
   }
+}
+
+function exportLegacy121(unified) {
+  validateUnified(unified);
+  const next = copy(unified);
+  const board = next.sections.bias121;
+  delete next.sections.bias121;
+  for (const symbol of bias121.symbols) {
+    const records = next.sections.intraday.state.records.filter(record=>record.symbol===symbol && record.endedAt===null);
+    if (new Set(records.map(record=>record.direction)).size > 1)
+      throw new Error('该品种仍有反向仓单，请先核对实际状态。V1.1 无法表示同时存在的双向活动记录。');
+    if (bias121.openOrders(board,symbol).length) {
+      next.sections.review ??= reviewModel.initial();
+      next.sections.review.cards[symbol].pending = true;
+    }
+  }
+  for (const record of next.sections.intraday.state.records) {
+    if (record.candidate121 && record.endedAt===null)
+      throw new Error('仍有候选下登记的活动机会或持仓。V1.1 无法恢复其判断状态，请先保留完整备份，并在候选页继续管理。');
+    delete record.candidate121;
+    delete record.actualFill121;
+  }
+  validateUnified(next);
+  return next;
+}
+
+function assertCandidateRetention(before, after) {
+  const old = before?.sections.bias121, next = after?.sections.bias121;
+  if (!old) return;
+  const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+  const valid = next && Object.entries(old.cards).every(([symbol,rows])=>same(rows,next.cards[symbol]?.slice(0,rows.length) ?? [])) &&
+    old.orders.every((order,index)=> {
+      const match=next.orders[index];
+      return match && (order.closed ? same(order,match) : same(order,{...match,closed:null}));
+    }) && Object.entries(old.trades).every(([id,trade])=>{
+      const match=Object.hasOwn(next.trades,id) && next.trades[id];
+      return match && (trade.fill ? same(trade,match) : same(trade,{...match,fill:null}));
+    });
+  if (!valid) throw Object.assign(new Error('此备份会移除或改写候选复核、仓单或成交记录。请在独立预览环境恢复。'),{code:'BIAS121_RETENTION_REQUIRED'});
 }
 
 
@@ -3349,6 +3787,178 @@ const biasDashboard = (() => {
 
 
 
+const bias121Ui = (() => {
+  const b = bias121;
+  const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const bjt = at => new Date(at+8*3600000).toISOString();
+  const time = at => bjt(at).slice(11,16);
+  const realTime = at => bjt(at).slice(0,19).replace('T',' ');
+  const direction = side => side==='long' ? '多' : '空';
+  const button = (symbol,verb,label,value='',cls='') => `<button type="button" class="${cls}" data-action="b121-${verb}" data-symbol="${symbol}" data-value="${esc(value)}">${esc(label)}</button>`;
+  const options = (choices,selected) => Object.entries(choices).map(([key,value])=>
+    `<option value="${esc(key)}"${key===selected?' selected':''}>${esc(value)}</option>`).join('');
+  const note = (label,value) => value ? `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>` : '';
+  const refText = ref => ref ? `${ref.priorDay} · ${ref.contract} · ${ref.low} 至 ${ref.high} · POC ${ref.poc}` : '';
+  function planLock(row,trades,pending) {
+    return b.gate(row) || (trades.some(record=>record.direction!==row.side) ? '先处理相反持仓' : pending ? '已有待入场机会' : '');
+  }
+  function panel(symbol,{rows,row,trades,pending}) {
+    const lock=planLock(row,trades,pending);
+    const chip = (value,label,tone,extra='') => `<button type="button" class="db-chip" data-action="b121-review"
+      data-symbol="${symbol}" data-scheme="both" data-tone="${tone}" aria-label="${label}">${esc(value)}${extra?'<small>'+esc(extra)+'</small>':''}</button>`;
+    const pauses=row?.pauses.map(pause=>`<li><b>${b.periods[pause.period]} · ${esc(pause.reason)}</b>
+      <span>${esc(pause.until)}</span> ${button(symbol,'release','解除这项',pause.id,'link')}</li>`).join('') ?? '';
+    return `<div class="db-board b121-board" aria-label="${symbol} V1.2.1 判断">
+      <div class="db-states">
+        <section class="db-field"><strong>30M 偏见</strong>${chip(b.biasLabel(row),row?'更新判断':'填写首判',row?.bias ?? 'unset',row?'':'填写首判')}</section>
+        <section class="db-field"><strong>观察方向</strong>${chip(b.sideLabel(row),'调整观察方向',row?.pauses.length?'paused':row?.side==='none'||!row?'unset':row.side+'_only',
+          lock==='暂不选边'?'':lock || (row?.position==='expired'?'本次已过': ''))}</section>
+      </div>
+      ${row ? `<dl class="db-state-notes">${note('依据',row.basis)}${note('下次看',row.next)}</dl>
+        ${pauses?`<ul class="b121-pauses">${pauses}</ul>`:''}
+        <div class="b121-links">${button(symbol,'unchanged','复核无变化','','link')}${button(symbol,'pause','加暂停','','link')}${reviewHistory(symbol,rows)}</div>` : ''}
+    </div>`;
+  }
+
+  function reviewHistory(symbol,rows) {
+    return `<details class="db-notes b121-details"><summary>复核记录</summary>
+      ${button(symbol,'new-day','新交易日','','link')}
+      <ol class="b121-log">${[...rows].reverse().map(review=>`<li><b>${esc(review.day)} · ${time(review.asOf)} · ${esc(b.biasLabel(review))} / ${esc(b.sideLabel(review))}</b>
+      <small>录入 ${realTime(review.recordedAt)} · ${({unchanged:'复核无变化',pause:'添加暂停',release:'解除暂停',review:b.transitions[review.rule]})[review.event]}</small>
+      <dl>${note('依据',review.basis)}${note('变化／纠错',review.note)}${note('原依据失效',review.invalidated)}${note('新证据',review.gained)}
+      ${note('昨日主区',refText(review.reference))}${note('画区依据',review.reference?.source)}${note('今日 VP',review.today)}${note('两日合并 VP',review.merged)}
+      ${note('证据时点',review.proof.map(key=>b.checks[key]+' '+realTime(review.proofAt[key])).join('；'))}${note('下次看',review.next)}
+      ${note('暂停',review.pauses.map(item=>b.periods[item.period]+' '+item.reason+' → '+item.until).join('；'))}</dl></li>`).join('')}</ol></details>`;
+  }
+
+  function positionTools(symbol,{orders,ordersHistory}) {
+    const active=orders.map(order=>`<li><b>${direction(order.side)} · ${esc(order.note)}</b>
+      ${button(symbol,'fill-order','已成交',order.id,'link')}${button(symbol,'cancel-order','已撤单',order.id,'link')}</li>`).join('');
+    const archived=ordersHistory.length ? `<details class="db-notes"><summary>已处理挂单 · ${ordersHistory.length} 笔</summary>
+      <ol class="b121-log">${[...ordersHistory].reverse().map(order=>`<li><b>${direction(order.side)} · ${esc(order.note)}</b>
+      <small>${esc(order.day)} ETH · ${realTime(order.asOf)} · ${order.closed.kind==='filled'?'已成交':'已撤单'}　${esc(order.closed.note)}</small></li>`).join('')}</ol></details>` : '';
+    return `<div class="b121-links">${button(symbol,'fill','补记实际成交','','link')}
+      <details class="db-notes b121-details"${active?' open':''}><summary>挂单明细${active?' · '+orders.length+' 笔':''}</summary>
+      ${button(symbol,'order','记挂单','','link')}${active?`<ul class="b121-pauses">${active}</ul>`:''}${archived}</details></div>`;
+  }
+
+  const field = (name,label,value='',type='text',extra='')=>`<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
+  const select = (name,label,choices,value)=>`<label>${label}<select name="${name}">${options(choices,value)}</select></label>`;
+  const textArea = (name,label,value='',placeholder='')=>`<label>${label}<textarea name="${name}" maxlength="480" rows="2" placeholder="${esc(placeholder)}">${esc(value)}</textarea></label>`;
+  const dateField = (name,label,at)=>field(name,label,bjt(at).slice(0,19),'datetime-local','required step="1"');
+  const parseTime = value=>Date.parse(value && value + '+08:00');
+  const read = (form,key)=>String(form.elements.namedItem(key)?.value ?? '').trim();
+  function dialog(symbol,title,content,submit,prepare,buttonLabel='保存') {
+    const node=document.createElement('dialog');
+    node.className='dialog b121-dialog';
+    node.setAttribute('aria-labelledby','b121-dialog-title');
+    node.innerHTML=`<form><h2 id="b121-dialog-title">${symbol} · ${title}</h2>${content}
+      <p class="b121-error" role="alert"></p><div class="b121-row-actions"><button type="button" data-b121-close>取消</button><button type="submit" class="b121-primary">${esc(buttonLabel)}</button></div></form>`;
+    document.body.append(node);
+    const form=node.querySelector('form');
+    form.querySelector('[data-b121-close]').onclick=()=>node.close();
+    form.onsubmit=event=>{
+      event.preventDefault();
+      try { submit(form); node.close(); }
+      catch (error) { node.querySelector('.b121-error').textContent=error.message; }
+    };
+    node.onclose=()=>node.remove();
+    prepare?.(form);
+    node.showModal();
+  }
+  function edit(symbol,row,newDay,commit) {
+    const previous=newDay ? null : row;
+    const bias=previous?.quality==='ready' ? previous.bias : 'unknown';
+    const options={...b.biases,unknown:'待核'};
+    dialog(symbol,newDay?'新交易日':'30M 偏见',
+      `${newDay ? field('day','交易日','','date','required') : ''}
+      <fieldset class="b121-bias-options"><legend class="sr-only">30M 偏见</legend>
+        ${Object.entries(options).map(([value,label])=>`<label class="db-chip" data-tone="${value==='unknown'?'unset':value}">
+          <input type="radio" name="bias" value="${value}"${value===bias?' checked':''}> ${label}</label>`).join('')}
+      </fieldset>
+      ${select('side','观察方向',b.sides,previous?.bias==='neutral'?previous.side:'none')}
+      ${field('basis','判断依据（选填）','','text','maxlength="480"')}`,
+      form=>commit('manual-bias',{bias:read(form,'bias'),side:read(form,'side'),basis:read(form,'basis'),tradeDay:read(form,'day')}),
+      form=>{
+        const side=form.elements.namedItem('side');
+        const sync=()=>{
+          side.disabled=read(form,'bias')!=='neutral';
+          side.closest('label').hidden=side.disabled;
+        };
+        form.addEventListener('change',sync);
+        sync();
+      });
+  }
+
+  function open(symbol,verb,value,view,commit) {
+    const {row,pending,orders,trades,tradeMeta,metadata}=view, at=Date.now();
+    if (verb==='review' || verb==='new-day') return edit(symbol,row,verb==='new-day',commit);
+    if (verb==='unchanged') {
+      // During replay retain the evidence cutoff until the trader advances it explicitly.
+      return commit('unchanged',{asOf:row && bjt(row.asOf).slice(0,10)!==bjt(at).slice(0,10) ? row.asOf : Math.floor(at/1000)*1000});
+    }
+    if (verb==='pause') return dialog(symbol,'增加一项暂停',select('period','按什么周期或原因复核？',b.periods,'5M')+
+      textArea('reason','暂停原因')+textArea('until','看到什么才解除？')+dateField('asOf','判断时点 · 北京时间',row?.asOf ?? at),
+      form=>commit('pause',{period:read(form,'period'),reason:read(form,'reason'),until:read(form,'until'),asOf:parseTime(read(form,'asOf'))}));
+    if (verb==='release') {
+      const pause=row?.pauses.find(item=>item.id===value);
+      if (!pause) return;
+      return dialog(symbol,'解除一项暂停',`<p>${esc(b.periods[pause.period]+' · '+pause.reason)}</p><p>解除条件　${esc(pause.until)}</p>`+
+        textArea('note','解除证据')+dateField('asOf','判断时点 · 北京时间',row.asOf),
+        form=>commit('release',{id:value,note:read(form,'note'),asOf:parseTime(read(form,'asOf'))}));
+    }
+    if (verb==='plan') {
+      const lock=planLock(row,trades,pending);
+      if (lock) throw new Error(lock);
+      const type=value;
+      if (!Object.hasOwn(b.setupNames,type)) return;
+      const defaultKind=type==='bof'?'failure':'pullback';
+      return dialog(symbol,'登记 '+type.toUpperCase(),
+        field('zone','位置','','text','required maxlength="480"')+
+        `<div class="b121-form-grid">${field('target','最近目标','','text','required maxlength="480"')}${field('invalidation','失效位','','text','required maxlength="480"')}</div>
+        <details class="b121-details" data-plan-context${row.position==='expired'?' open':''}><summary>延续、同区重试或回放</summary>
+          ${select('kind','机会类型',b.contexts,defaultKind)}
+          ${textArea('evidence','新增依据')}${dateField('asOf','判断时点 · 北京时间',row.asOf)}</details>`,
+        form=>commit('plan',{type,kind:read(form,'kind'),zone:read(form,'zone'),target:read(form,'target'),
+          invalidation:read(form,'invalidation'),space:'enough',evidence:read(form,'evidence'),asOf:parseTime(read(form,'asOf'))}),
+        form=>form.elements.zone.addEventListener('change',()=>{
+          const zone=read(form,'zone').toLocaleLowerCase();
+          if (Object.values(metadata).some(trade=>trade.symbol===symbol && trade.plan?.zone.toLocaleLowerCase()===zone))
+            form.querySelector('[data-plan-context]').open=true;
+        }),
+        '确认空间并登记');
+    }
+    if (verb==='order') return dialog(symbol,'登记已有入场挂单',
+      select('side','委托方向',{long:'多',short:'空'},pending?.direction ?? row?.side)+
+      select('link','关联机会',{'':'外部挂单，无看板机会',...(pending?{[pending.id]:b.setupNames[pending.type]||pending.type}:{})},pending?.id ?? '')+
+      textArea('note','委托、价位和当时依据','', '提前挂单可注明 5M 推动、弱回调、位置和 1M 执行依据')+
+      `<div class="b121-form-grid">${field('day','委托所属 ETH 交易日',row?.day,'date','required')}${dateField('asOf','首版委托时点 · 北京时间',at)}</div>`,
+      form=>commit('order',{side:read(form,'side'),link:read(form,'link'),note:read(form,'note'),day:read(form,'day'),asOf:parseTime(read(form,'asOf'))}));
+    if (verb==='cancel-order') return dialog(symbol,'登记已撤单',textArea('note','核对外部订单后填写撤单原因'),
+      form=>commit('cancel-order',{order:value,note:read(form,'note')}));
+    const planned=verb==='enter';
+    const chosen=verb==='fill-order' ? orders.find(order=>order.id===value) : null;
+    const source=planned || chosen && chosen.trade===pending?.id ? pending : null;
+    if (planned && (!pending || !tradeMeta?.plan)) return;
+    if (planned && (b.gate(row) || row.side !== source.direction)) throw new Error('当前暂停或方向不符，已成交请用「补记实际成交」。');
+    return dialog(symbol,planned?'按计划确认已入场':'补记实际成交',
+      `<p>${planned?'先核对当时的许可、触发和实际成交。':'登记已发生事实。已有持仓和挂单继续独立管理。'}</p>`+
+      (planned ? `<p>${direction(source.direction)} · ${esc(b.setupNames[source.type])}</p>` :
+        `<div class="b121-form-grid">${select('side','成交方向',{long:'多',short:'空'},chosen?.side ?? row?.side)}
+        ${select('type','原始 Setup',b.setupNames,source?.type || 'spb')}</div>`+
+        select('source','关联机会',{'':'独立成交',...(pending?{[pending.id]:b.setupNames[pending.type]||pending.type}:{})},source?.id ?? ''))+
+      select('order','对应入场挂单',{'':'无（或原旧版标记）',...Object.fromEntries(orders.map(order=>[order.id,direction(order.side)+' · '+order.note]))},chosen?.id ?? '')+
+      select('trigger','入场触发',{unknown:'待核（缺当时 Delta 或价量依据）',confirmed:'当时证据已核'},'unknown')+
+      textArea('note',planned?'实际成交与触发依据':'成交情况、依据或偏离原因')+
+      `<div class="b121-form-grid">${field('day','成交所属 ETH 交易日',chosen?.day ?? row?.day,'date','required')}${dateField('asOf','实际成交时点 · 北京时间',at)}</div>`,
+      form=>commit(planned?'fill-plan':'fill-actual',{day:read(form,'day'),side:planned?source.direction:read(form,'side'),type:planned?source.type:read(form,'type'),
+        source:planned?source.id:read(form,'source'),order:read(form,'order'),trigger:read(form,'trigger'),note:read(form,'note'),asOf:parseTime(read(form,'asOf'))}));
+  }
+  return {panel,positionTools,open,planLock,button};
+})();
+
+
+
 const CARD_DIRECTION_LABELS = Object.freeze({
   long: '只做多',
   short: '只做空',
@@ -3375,10 +3985,10 @@ const captureUi = (() => {
     const entry = intradayV6.entryExpectation(record), holding = intradayV6.currentHoldingExpectation(record), count = intradayV6.holdingExpectationHistory(record).length;
     return `<section class="expectation-summary" aria-label="交易预期"><div><span>入场预期：${entry ? `已记录 ${timeText(entry.current.recordedAt).slice(0,5)}` : '尚未记录'}</span>${action(record.symbol,'expectation-entry',entry ? '查看' : record.enteredAt === null ? '填写预期' : '补记预期',record.id)}</div>${entry ? `<small>${intradayV6.expectationTimingLabel(entry.original.payload.timing)}${entry.versions.length > 1 ? ' · 已更正' : ''}</small>` : ''}${record.enteredAt === null ? '' : `<div><span>${holding ? `当前预期：${intradayV6.HOLDING_EXPECTATION_STATES[holding.payload.status]}` : '预期跟踪：尚未记录'}</span>${action(record.symbol,'expectation-update','更新',record.id)}</div>${holding ? `<p>最近记录：${timeText(holding.recordedAt).slice(0,5)}${holding.payload.reason ? ' · ' + escape(holding.payload.reason) : ''}</p>` : ''}${count ? action(record.symbol,'expectation-history',`查看跟踪历史 · ${count}条`,record.id) : ''}`}</section>`;
   }
-  function renderTrade(record, editors) {
-    return `<section class="trade-row task state-position" id="${domId(record.id)}" data-record-id="${escape(record.id)}"><div class="trade-heading"><strong class="state-title" tabindex="-1">${setupLabel(record.type)}</strong><span>${DIRECTIONS[record.direction]} · 持仓中</span></div><div class="trade-layout"><div class="trade-main"><p class="trade-time">HTML 入场：${timeText(record.enteredAt)}</p>${renderStop(record,editors)}${renderExpectationSummary(record)}${action(record.symbol,'trade-exit','该笔已退出',record.id,null,'trade-exit')}</div><aside class="trade-reference">${renderHoldingReference(record,'position')}</aside></div></section>`;
+  function renderTrade(record, editors, metadata = null) {
+    return `<section class="trade-row task state-position" id="${domId(record.id)}" data-record-id="${escape(record.id)}"><div class="trade-heading"><strong class="state-title" tabindex="-1">${setupLabel(record.type)}</strong><span>${DIRECTIONS[record.direction]} · 持仓中${record.actualFill121 ? ' · 实际成交补记' : ''}</span></div><div class="trade-layout"><div class="trade-main"><p class="trade-time">HTML 入场：${timeText(record.enteredAt)}</p>${metadata?.fill ? `<p>成交记录：${escape(metadata.fill.note)}</p>` : ''}${renderStop(record,editors)}${renderExpectationSummary(record)}${action(record.symbol,'trade-exit','该笔已退出',record.id,null,'trade-exit')}</div><aside class="trade-reference">${renderHoldingReference(record,'position')}</aside></div></section>`;
   }
-  function renderCard(state, symbol, { collapsed = true, stopEditors = new Map(), review = "", plans = null } = {}) {
+  function renderCard(state, symbol, { collapsed = true, stopEditors = new Map(), review = "", plans = null, candidate = null } = {}) {
     const card = state.cards[symbol], trades = intradayV6.activeTradesForSymbol(state,symbol), opportunity = intradayV6.activeOpportunityForSymbol(state,symbol), direction = intradayV6.effectiveDirectionForSymbol(state,symbol);
     const locked = trades.length > 0 || opportunity !== null;
     const structure = card.structure3m;
@@ -3388,15 +3998,15 @@ const captureUi = (() => {
       const previousLabel = HTF_STRUCTURES_V3[structure] || HTF_STRUCTURES_V2[structure] || VISIBLE_STRUCTURES_3M[structure];
       structureNote = `<p class="migration-note structure-legacy-note">${previousLabel ? `旧分类：${escape(previousLabel)}；可重新选择 HTF关键位（不影响已有交易）` : '旧分类已停用，可重新选择 HTF关键位。'}</p>`;
     }
-    const background = plans ? biasDashboard.card(symbol,plans) : `<div class="card-controls"><section class="classifier bias-field"><span class="field-label context-heading"><strong class="context-title">日内偏见</strong><span class="context-note">TPO 确认价格拒绝和接受（尾部&amp;单打印&amp;弱端点）</span></span><div class="segment" role="group" aria-label="${symbol} 日内偏见">${Object.entries(BIASES).map(([k,v]) => option(symbol,'bias',k,v,k===card.bias)).join('')}</div></section><section class="classifier structure-field"><span class="field-label context-heading"><strong class="context-title">HTF关键位</strong><span class="context-note">趋势 FVG/震荡 OB 波段极值点</span></span><div class="segment structure-segment" role="group" aria-label="${symbol} HTF关键位">${structureOptions}</div>${structureNote}</section><section class="direction-field"><span class="field-label">交易方向</span>${locked ? `<div class="readonly" data-tone="${tone(direction)}">${DIRECTIONS[direction]} · ${trades.length ? '跟随当前持仓' : '当前机会锁定'}</div>` : `<div class="segment" role="group" aria-label="${symbol} 交易方向">${Object.entries(CARD_DIRECTION_LABELS).map(([k,v]) => option(symbol,'direction',k,v,k===card.direction,!isDirectionAllowed(card.bias,k))).join('')}</div>`}</section></div>`;
+    const background = candidate ? bias121Ui.panel(symbol,candidate) : plans ? biasDashboard.card(symbol,plans) : `<div class="card-controls"><section class="classifier bias-field"><span class="field-label context-heading"><strong class="context-title">日内偏见</strong><span class="context-note">TPO 确认价格拒绝和接受（尾部&amp;单打印&amp;弱端点）</span></span><div class="segment" role="group" aria-label="${symbol} 日内偏见">${Object.entries(BIASES).map(([k,v]) => option(symbol,'bias',k,v,k===card.bias)).join('')}</div></section><section class="classifier structure-field"><span class="field-label context-heading"><strong class="context-title">HTF关键位</strong><span class="context-note">趋势 FVG/震荡 OB 波段极值点</span></span><div class="segment structure-segment" role="group" aria-label="${symbol} HTF关键位">${structureOptions}</div>${structureNote}</section><section class="direction-field"><span class="field-label">交易方向</span>${locked ? `<div class="readonly" data-tone="${tone(direction)}">${DIRECTIONS[direction]} · ${trades.length ? '跟随当前持仓' : '当前机会锁定'}</div>` : `<div class="segment" role="group" aria-label="${symbol} 交易方向">${Object.entries(CARD_DIRECTION_LABELS).map(([k,v]) => option(symbol,'direction',k,v,k===card.direction,!isDirectionAllowed(card.bias,k))).join('')}</div>`}</section></div>`;
     const toggleLabel = `${collapsed ? '展开' : '收起'}持仓与新交易机会`;
     const toggle = `<button class="card-toggle" data-action="toggle-collapse" data-symbol="${symbol}" type="button" aria-expanded="${!collapsed}" aria-label="${toggleLabel}（${symbol}）">${toggleLabel}<span class="card-chevron" aria-hidden="true"></span></button>`;
-    const holdings = `<section class="active-trades" aria-label="${symbol} 当前持仓"${collapsed ? ' hidden' : ''}><div class="capture-section-heading"><h3>当前持仓 · ${trades.length} 笔</h3>${trades.length ? action(symbol,'flatten','全部已平仓',null,null,'flatten') : ''}</div>${trades.length ? trades.map(record => renderTrade(record,stopEditors)).join('') : '<p class="holdings-empty">暂无持仓</p>'}</section>`;
+    const holdings = `<section class="active-trades" aria-label="${symbol} 当前持仓"${collapsed ? ' hidden' : ''}><div class="capture-section-heading"><h3>当前持仓 · ${trades.length} 笔</h3>${trades.length ? action(symbol,'flatten','全部已平仓',null,null,'flatten') : ''}</div>${trades.length ? trades.map(record => renderTrade(record,stopEditors,candidate?.metadata[record.id])).join('') : '<p class="holdings-empty">暂无持仓</p>'}${candidate ? bias121Ui.positionTools(symbol,candidate) : ''}</section>`;
     const status = opportunity?.attention ?? 'none';
-    const setups = `<div class="segment setup-segment" role="group" aria-label="${symbol} 新交易机会">${Object.keys(CREATABLE_SETUPS).map(k => option(symbol,'setup',k,setupLabel(k),opportunity?.type===k,plans ? intradayV6.executionChoices(plans,locked ? direction : null).length === 0 : !intradayV6.isSetupAllowed(direction,card.structure3m,k))).join('')}</div>`;
-    const entrySignal = '<div class="entry-signal readonly" aria-label="入场信号"><span class="entry-signal-label">入场信号</span><span class="entry-signal-lines"><span>均线一侧·BB收窄·气泡攻击&amp;吸收·流动性·信号K</span><span>原方向拒绝+新方向位移（COC）+价格接受（震荡）</span></span></div>';
-    const pending = opportunity ? `<section class="pending-task task state-${status}" id="${domId(opportunity.id)}" data-record-id="${escape(opportunity.id)}"><div class="pending-heading"><strong class="state-title" tabindex="-1">${STAGES[status]}</strong><span>${setupLabel(opportunity.type)}${plans ? ' · ' + DIRECTIONS[opportunity.direction] : ''}</span></div>${renderHoldingReference(opportunity,status)}<div class="stage-row" role="group" aria-label="${symbol} 注意力阶段">${['wait','signal'].map(stage => `<button class="stage${stage===status ? ' selected' : ''}" data-action="stage" data-symbol="${symbol}" data-opportunity-id="${escape(opportunity.id)}" data-value="${stage}" type="button" aria-pressed="${stage===status}">${STAGES[stage]}</button>`).join('')}</div>${entrySignal}${renderExpectationSummary(opportunity)}${action(symbol,'entry',`${symbol} 已入场`,opportunity.id,null,'entry' + (status==='signal' ? ' hot' : ''))}<div class="lifecycle">${action(symbol,'end','机会失效',opportunity.id,'invalid','ending')}${action(symbol,'end','放弃机会',opportunity.id,'canceled','ending')}</div></section>` : '<p class="opportunity-empty">选择 Setup 即登记新机会</p>';
-    return `<article class="card capture-card state-${trades.length ? 'position' : status}${collapsed ? ' is-collapsed' : ''}" data-symbol="${symbol}"><header class="card-head"><h2 class="symbol">${symbol}</h2><div class="card-head-actions">${action(symbol,'hide-card','隐藏',null,null,'card-hide')}<span class="tf">3M</span></div></header>${review}${background}${toggle}${holdings}<section class="new-opportunity"${collapsed ? ' hidden' : ''}><h3 tabindex="-1">新交易机会</h3>${setups}${pending}</section></article>`;
+    const setups = `<div class="segment setup-segment" role="group" aria-label="${symbol} 新交易机会">${Object.keys(CREATABLE_SETUPS).map(k => option(symbol,candidate?'b121-plan':'setup',k,candidate?k.toUpperCase():setupLabel(k),opportunity?.type===k,candidate ? Boolean(bias121Ui.planLock(candidate.row,trades,opportunity)) : plans ? intradayV6.executionChoices(plans,locked ? direction : null).length === 0 : !intradayV6.isSetupAllowed(direction,card.structure3m,k))).join('')}</div>`;
+    const entrySignal = candidate ? '<p class="b121-execution-note">先核最近目标与失效位，再查接管。缺当时 Delta，触发待核。</p>' : '<div class="entry-signal readonly" aria-label="入场信号"><span class="entry-signal-label">入场信号</span><span class="entry-signal-lines"><span>均线一侧·BB收窄·气泡攻击&amp;吸收·流动性·信号K</span><span>原方向拒绝+新方向位移（COC）+价格接受（震荡）</span></span></div>';
+    const pending = opportunity ? `<section class="pending-task task state-${status}" id="${domId(opportunity.id)}" data-record-id="${escape(opportunity.id)}"><div class="pending-heading"><strong class="state-title" tabindex="-1">${STAGES[status]}</strong><span>${setupLabel(opportunity.type)}${plans ? ' · ' + DIRECTIONS[opportunity.direction] : ''}</span></div>${renderHoldingReference(opportunity,status)}<div class="stage-row" role="group" aria-label="${symbol} 注意力阶段">${['wait','signal'].map(stage => `<button class="stage${stage===status ? ' selected' : ''}" data-action="stage" data-symbol="${symbol}" data-opportunity-id="${escape(opportunity.id)}" data-value="${stage}" type="button" aria-pressed="${stage===status}">${STAGES[stage]}</button>`).join('')}</div>${entrySignal}${renderExpectationSummary(opportunity)}${candidate ? (candidate.tradeMeta?.plan && !bias121.gate(candidate.row) && candidate.row?.side===opportunity.direction ? bias121Ui.button(symbol,'enter','按计划确认入场') : '') : action(symbol,'entry',`${symbol} 已入场`,opportunity.id,null,'entry' + (status==='signal' ? ' hot' : ''))}<div class="lifecycle">${action(symbol,'end','机会失效',opportunity.id,'invalid','ending')}${action(symbol,'end','放弃机会',opportunity.id,'canceled','ending')}</div></section>` : candidate ? '<p class="opportunity-empty">暂无待入场机会</p>' : '<p class="opportunity-empty">选择 Setup 即登记新机会</p>';
+    return `<article class="card capture-card state-${trades.length ? 'position' : status}${collapsed ? ' is-collapsed' : ''}" data-symbol="${symbol}"><header class="card-head"><h2 class="symbol">${symbol}</h2><div class="card-head-actions">${action(symbol,'hide-card','隐藏',null,null,'card-hide')}${candidate ? '' : '<span class="tf">3M</span>'}</div></header>${review}${background}${toggle}${holdings}<section class="new-opportunity"${collapsed ? ' hidden' : ''}><h3 tabindex="-1">新交易机会</h3>${setups}${pending}</section></article>`;
   }
   return Object.freeze({ renderCard, domId });
 })();
@@ -3585,7 +4195,7 @@ function initExpectationPanel({ host, getRecord, save, storage, isLocked, viewpo
 
 
 
-function renderHistoryArchive(state, query = '') {
+function renderHistoryArchive(state, query = '', candidate = null) {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const records = intradayV6.archivedRecords(state, query);
   const decisionText = (title,decision) => {
@@ -3594,7 +4204,21 @@ function renderHistoryArchive(state, query = '') {
     const name = intradayV6.schemeNames[decision.scheme] || '保守 · 激进一致';
     return `<small>${title}：${name} · ${intradayV6.dashboardBiases[plan.bias]} · ${plan.temporary ? '临时' : ''}${intradayV6.permissions[plan.permission]}</small>`;
   };
-  return records.map(record => `<tr><td data-label="登记时间 / ID">${esc(fullTime(record.registeredAt))}<small>${esc(record.id)}</small></td><td data-label="品种 / 方向">${esc(record.symbol)} · ${esc(DIRECTIONS[record.direction])}${decisionText('登记',record.dailyBiasAtRegistration)}${decisionText('入场',record.dailyBiasAtEntry)}</td><td data-label="原始 Setup / 人工管理">${esc(SETUP_LABELS[record.type])}${intradayV6.currentManagement(record) ? `<small>人工管理：${esc(intradayV6.currentManagement(record))}</small>` : ''}</td><td data-label="结束事实">${captureRecordProgress(record)}<small>${esc(fullTime(record.endedAt))}</small></td><td data-label="查看"><button type="button" data-expectation-history="${esc(record.id)}">预期与完整历史</button></td></tr>`).join('');
+  const candidateText = record => {
+    const trade=candidate && Object.hasOwn(candidate.trades,record.id) && candidate.trades[record.id];
+    if (!trade) return '';
+    const row = candidate.cards[record.symbol].find(review=>review.id===trade.review);
+    const fillRow = candidate.cards[record.symbol].find(review=>review.id===trade.fill?.review);
+    const bjt = at=>new Date(at+28800000).toISOString().slice(0,19).replace('T',' ');
+    return `<details class="b121-archive"><summary>V1.2.1 · ${trade.fill?.kind==='actual'?'实际成交补记':'候选记录'}</summary>
+      ${row ? `<small>登记：${esc(bias121.biasLabel(row))} · ${esc(bias121.sideLabel(row))} · ${esc(row.basis)}</small>
+      <small>${esc(trade.plan.zone)} → ${esc(trade.plan.target)} · 失效 ${esc(trade.plan.invalidation)} · 判断 ${bjt(trade.plan.asOf)}</small>
+      ${trade.plan.retryOf ? `<small>重入 ${esc(trade.plan.retryOf)} · ${esc(trade.plan.evidence)}</small>` : `<small>${esc(trade.plan.evidence)}</small>`}` : ''}
+      ${trade.fill ? `<small>成交 ${esc(trade.fill.day)} ETH · ${bjt(trade.fill.asOf)} · 录入 ${bjt(trade.fill.recordedAt)} · ${trade.fill.trigger==='confirmed'?'触发已核':'触发待核'}</small>
+      ${fillRow ? `<small>当时判断：${esc(bias121.biasLabel(fillRow))} · ${esc(bias121.sideLabel(fillRow))} · ${esc(fillRow.basis)}</small>` : ''}
+      <small>${esc(trade.fill.note)}${trade.fill.source && trade.fill.source!==record.id ? ` · 原机会 ${esc(trade.fill.source)}` : ''}</small>` : ''}</details>`;
+  };
+  return records.map(record => `<tr><td data-label="登记时间 / ID">${esc(fullTime(record.registeredAt))}<small>${esc(record.id)}</small></td><td data-label="品种 / 方向">${esc(record.symbol)} · ${esc(DIRECTIONS[record.direction])}${decisionText('登记',record.dailyBiasAtRegistration)}${decisionText('入场',record.dailyBiasAtEntry)}${candidateText(record)}</td><td data-label="原始 Setup / 人工管理">${esc(SETUP_LABELS[record.type])}${intradayV6.currentManagement(record) ? `<small>人工管理：${esc(intradayV6.currentManagement(record))}</small>` : ''}</td><td data-label="结束事实">${captureRecordProgress(record)}<small>${esc(fullTime(record.endedAt))}</small></td><td data-label="查看"><button type="button" data-expectation-history="${esc(record.id)}">预期与完整历史</button></td></tr>`).join('');
 }
 
 // Full backup restores remain explicit replacement, but may not erase an existing
@@ -4570,21 +5194,24 @@ function makeButton(text, action, className = '') {
   return button;
 }
 
-function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange }) {
+function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, retireNative = false }) {
   if (!summaryHost || !settingsHost) return { render() {}, refreshVoices() {}, showMessage() {} };
 
   const summary = node('section', 'chime-panel'); summary.setAttribute('aria-label', '自然周期报时');
   const modeSelect = document.createElement('select'); modeSelect.dataset.chimeExecutionMode = 'true'; modeSelect.setAttribute('aria-label', '本机报时方式');
   for (const [value, text] of [['browser', '浏览器报时'], ['native', '后台助手报时']]) { const option = node('option', '', text); option.value = value; modeSelect.appendChild(option); }
   modeSelect.value = mode;
-  const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
+  const modeHint = node('p', 'chime-message', retireNative ? '新版使用浏览器报时。切换前会先确认旧助手已暂停。' : mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
   modeSelect.addEventListener('change', () => { const next = modeSelect.value; modeSelect.value = mode; onModeChange?.(next); });
   const setupButton = makeButton('安装和连接说明', 'setup');
   const setupHelp = node('p', 'chime-message', '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
+  setupButton.hidden = retireNative;
   setupButton.addEventListener('click', () => { setupHelp.hidden = !setupHelp.hidden; });
   const modeRow = node('div', 'chime-mode-row');
   append(modeRow, controlLabel('本机报时方式', modeSelect, 'chime-mode-label'), modeHint, setupButton);
-  append(summary, modeRow, setupHelp);
+  if (browserOnly) {
+    append(summary,node('p','chime-message','本地候选使用浏览器报时。关闭页面后停止。'));
+  } else append(summary, modeRow, setupHelp);
   const clock = node('time', 'chime-clock', '北京时间 --:--:--'); clock.dataset.chimeClock = 'true';
   const runtimeStatus = node('p', 'chime-runtime', '全局已暂停'); runtimeStatus.dataset.chimeRuntime = 'true'; runtimeStatus.setAttribute('role', 'status'); runtimeStatus.setAttribute('aria-live', 'polite');
   const tags = node('div', 'chime-tags'); tags.dataset.chimeTags = 'true'; tags.setAttribute('role', 'list');
@@ -4598,7 +5225,9 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
   const notifyEnabled = document.createElement('input'); notifyEnabled.type = 'checkbox'; notifyEnabled.dataset.chimePreference = 'notifyEnabled';
   const notifyToggle = controlLabel(mode === 'native' ? '系统通知（后台助手不使用）' : '浏览器系统通知', notifyEnabled, 'chime-check');
   const preferenceError = node('p', 'chime-slot-error'); preferenceError.dataset.preferenceError = 'true'; preferenceError.setAttribute('role', 'status'); preferenceError.setAttribute('aria-live', 'polite');
-  append(preferences, preferencesLegend, voiceToggle, controlLabel('播放声音', voiceSelect, 'chime-field'), notifyToggle, preferenceError);
+  append(preferences, preferencesLegend, voiceToggle, controlLabel('播放声音', voiceSelect, 'chime-field'));
+  if (!browserOnly) append(preferences,notifyToggle);
+  append(preferences,preferenceError);
   const actions = node('div', 'chime-actions');
   const startButton = makeButton('开始报时', 'start', 'chime-primary');
   const pauseButton = makeButton('暂停', 'pause');
@@ -4760,9 +5389,9 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
       if (currentChime?.selectedVoiceURI && !(getVoices?.() || []).some(v => v.voiceURI === currentChime.selectedVoiceURI)) messages.push('已保存的声音在后台助手中不可用，当前使用中文默认声音。');
       message.textContent = messages.join(' '); message.hidden = !message.textContent;
       const unavailable = status.connectionState !== 'CONNECTED' || status.busy;
-      startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid || inactive);
+      startButton.disabled = Boolean(retireNative || status.locked || unavailable || status.preferenceInvalid || inactive);
       pauseButton.disabled = Boolean(status.locked || unavailable || status.runtimeState !== 'RUNNING');
-      previewButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
+      previewButton.disabled = Boolean(retireNative || status.locked || unavailable || status.preferenceInvalid);
       runtimeStatus.dataset.kind = messages.length ? 'error' : 'normal';
       return;
     }
@@ -6749,15 +7378,24 @@ let chimeCoordinator = null;
 let chimeScheduler = null;
 let chimeStatusMessage = '';
 let chimeExecution = null;
+const appLocation = globalThis.location;
+const localBiasHost = ['127.0.0.1','localhost','[::1]'].includes(appLocation?.hostname);
+const pagesBiasHost = appLocation?.protocol === 'https:' && appLocation.hostname === 'xhb-d.github.io' &&
+  appLocation.pathname.startsWith('/intraday-task-cards/');
+const candidateMode = document.body?.dataset?.bias121 === 'v121' && (localBiasHost || pagesBiasHost);
+const candidateSymbol = symbol => candidateMode && bias121.symbols.includes(symbol);
+const homeSymbols = candidateMode ? bias121.symbols : reviewModel.symbols;
 const reviewEnabled = document.body?.dataset?.review === 'v01';
 let reviewView = null;
 const blankReview = reviewModel.initial();
 const readReview = () => unified?.sections.review || blankReview;
 function reviewRows(includeHidden = false) {
   const hidden=commodityPreferences.hiddenSymbols;
-  return reviewModel.symbols.map(symbol=>{
+  return homeSymbols.map(symbol=>{
     const held = intradayV6.activeTradesForSymbol(state,symbol).length > 0;
-    return {symbol,...reviewModel.status(readReview().cards[symbol],held)};
+    const settings=readReview().cards[symbol];
+    const pending=settings.pending || candidateSymbol(symbol) && bias121.openOrders(unified?.sections.bias121,symbol).length>0;
+    return {symbol,...reviewModel.status({...settings,pending},held)};
   }).filter(r=>includeHidden || r.lock || !hidden.includes(r.symbol));
 }
 function saveReview(review) {
@@ -6784,12 +7422,20 @@ function reviewBlocker() {
 const reviewOwnsClock = () => Boolean(reviewView && readReview().enabled && !reviewBlocker());
 
 try { storage = globalThis.localStorage; } catch (_) { storage = null; }
-const chimeExecutionPreference = readChimeExecutionPreference(storage, globalThis.location?.search || '');
+const chimeExecutionPreference = candidateMode && localBiasHost ? {mode:'browser'} :
+  readChimeExecutionPreference(storage, candidateMode ? '' : appLocation?.search || '');
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
+const retireNativeChime = candidateMode && nativeChimeDevMode;
 let chimeModeSwitch = null;
 let chimeModeChangedExternally = false;
 let observedAudioContext = null;
 commodityPreferences = loadCommodityPreferences(storage, ORDER);
+if (candidateMode) {
+  document.body.classList.add('bias121-active');
+  document.querySelector('#bias121-banner').hidden=false;
+  document.querySelector('#bias121-preview-label').hidden=!localBiasHost;
+  document.querySelector('#legacy-compat-export').hidden=false;
+}
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const now = () => Date.now();
@@ -6874,7 +7520,7 @@ function persist() {
   }
   saveError = 'StorageUnavailable'; storageStatus(); return false;
 }
-const localBiasDemo = ['127.0.0.1','localhost','[::1]'].includes(globalThis.location?.hostname);
+const localBiasDemo = !candidateMode && localBiasHost;
 function load() {
   try {
     const boot = loadBiasPreview(storage,localBiasDemo);
@@ -6916,7 +7562,21 @@ function submitInitialStop(form) {
   stopEditors.delete(id);
   if (result.changed) mutate(`${opportunity.symbol} Initial Stop 已记录`, opportunity.symbol, id); else renderAll();
 }
-function renderCard(symbol) { return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors, review:reviewView?.card(symbol), plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] }); }
+function candidateCard(symbol) {
+  if (!candidateSymbol(symbol)) return null;
+  const board=unified?.sections.bias121, rows=board?.cards[symbol] ?? [];
+  const pending=intradayV6.activeOpportunityForSymbol(state,symbol);
+  return {rows,row:rows.at(-1),orders:bias121.openOrders(board,symbol),ordersHistory:board?.orders.filter(order=>order.symbol===symbol && order.closed) ?? [],pending,
+    trades:intradayV6.activeTradesForSymbol(state,symbol),
+    tradeMeta:pending && board?.trades[pending.id],
+    metadata:board?.trades ?? {}};
+}
+function renderCard(symbol) {
+  const candidate=candidateCard(symbol);
+  return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors,
+    review:reviewView?.card(symbol), candidate,
+    plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] });
+}
 function renderCommodityDashboard() {
   const hiddenSymbols = commodityPreferences.hiddenSymbols.filter(s=>!reviewEnabled || !reviewRows(true).find(r=>r.symbol===s).lock);
   const expanded = hiddenSymbols.length > 0 && commodityPreferences.managerExpanded;
@@ -6930,7 +7590,7 @@ function renderHistory() {
   const records = intradayV6.archivedRecords(state,archiveQuery); currentDay = dateKey(now());
   document.querySelector('#history-count').textContent = `${records.length} 条 · 已结束档案`;
   document.querySelector('#history-empty').hidden = Boolean(records.length); document.querySelector('#history-table').hidden = !records.length;
-  historyBody.innerHTML = renderHistoryArchive(state,archiveQuery);
+  historyBody.innerHTML = renderHistoryArchive(state,archiveQuery,unified?.sections.bias121);
 }
 function renderChime() {
   const chime = unified?.sections?.chime; if (!chime || !chimeView) return;
@@ -6950,7 +7610,7 @@ function persistChime(next, changedSlotId = null) {
     const candidate = copy(unified); candidate.sections.chime = copy(next);
     unified = saveUnified(candidate, {}, 'chime_settings_commit');
     state.lastSavedAt = unified.savedAt; lastRaw = JSON.stringify(unified); saveError = ''; chimeStatusMessage = '';
-    chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
+    chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); renderChime(); return false; }
 }
 function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = reviewEnabled ? reviewRows().map(r=>r.symbol) : visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); reviewView?.refresh(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
@@ -6971,15 +7631,15 @@ function finishConfirmation(confirmed) {
       const result = continueLegacyChimeRecovery(storage, { expectedRaw: recoveryCanonicalRaw, expectedLegacyRaw: recoveryLegacyRaw, preview:true });
       unified = result.state; state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.savedAt; lastRaw = JSON.stringify(unified);
       legacyChimeRecovery = false; recoveryCanonicalRaw = null; recoveryLegacyRaw = null; saveError = ''; restoredNotice = '已按明确确认忽略无法识别的旧报时设置；原旧键保持不变，当前使用默认报时设置。';
-      appearanceView?.render(unified.preferences.appearance); dashboardView?.render(); fullRiskView?.render(); chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); renderAll(); announce('旧报时设置已忽略；统一存档已安全升级，原始旧键保持不变');
+      appearanceView?.render(unified.preferences.appearance); dashboardView?.render(); fullRiskView?.render(); chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); renderAll(); announce('旧报时设置已忽略；统一存档已安全升级，原始旧键保持不变');
     } catch (error) { reportDiagnostic(error, { phase: 'chime_legacy_recovery' }); saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('旧报时设置未忽略；原始数据保持不变，请重新检查存档'); }
     return;
   }
   if (writeLocked()) { announce('检测到存档冲突或回读不一致；当前页面已锁定，本次确认未应用'); return; }
   if (action.kind !== 'restore' && storage?.getItem && storage.getItem(UNIFIED_KEY) !== action.storageRaw) { externalConflict = true; storageStatus(); announce('存档已被其他页面修改；请刷新后重新确认'); return; }
   if (action.revision !== state.revision) { reportDiagnostic(Object.assign(new Error('确认操作版本已过期'), { code: 'REVISION_CONFLICT' }), { phase: 'confirmation', relevantSymbol: action.symbol || null }); announce('任务已变化，本次确认未应用'); return; }
-  if (action.kind === 'restore') { try { if (writeLocked()) return; assertArchiveRetention(state,action.unified.sections.intraday.state); const saved = saveUnified(action.unified, { preImport: true, expectedRaw: action.storageRaw }, 'unified_import_commit'); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); appearanceView?.render(unified.preferences.appearance); restoredNotice = `已恢复${action.importKind === 'unified' ? '完整备份' : '风险管理器备份'}。${action.migrated ? '其中日内数据已迁移为 V6。' : ''}仍须对照交易平台核对当前任务与持仓。`; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('备份已恢复；旧记录未合并，不发送任何订单'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('导入前快照或统一存档写入失败；当前内存未改变'); } return; }
-  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = withBiasBoard(makeUnified(fresh)); assertArchiveRetention(state,candidate.sections.intraday.state); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
+  if (action.kind === 'restore') { try { if (writeLocked()) return; assertArchiveRetention(state,action.unified.sections.intraday.state); assertCandidateRetention(unified,action.unified); const saved = saveUnified(action.unified, { preImport: true, expectedRaw: action.storageRaw }, 'unified_import_commit'); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); appearanceView?.render(unified.preferences.appearance); restoredNotice = `已恢复${action.importKind === 'unified' ? '完整备份' : '风险管理器备份'}。${action.migrated ? '其中日内数据已迁移为 V6。' : ''}仍须对照交易平台核对当前任务与持仓。`; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('备份已恢复；旧记录未合并，不发送任何订单'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('导入前快照或统一存档写入失败；当前内存未改变'); } return; }
+  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = withBiasBoard(makeUnified(fresh)); assertArchiveRetention(state,candidate.sections.intraday.state); assertCandidateRetention(unified,candidate); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
   if (action.kind === 'reset-bias-demo') {
     if (!localBiasDemo) return;
     const candidate = copy(unified);
@@ -7012,6 +7672,25 @@ function savePlanUpdates(symbol,originalRaw,updates,message = `${symbol} 已保�
     lastRaw = JSON.stringify(unified); saveError = ''; renderAll(); announce(message); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); return false; }
 }
+function commitCandidate(symbol,action,fields,expectedRaw) {
+  if (pending || corruption || writeLocked() || lastRaw!==expectedRaw || !captureDataCurrent())
+    throw new Error('存档已变化，请关掉表单并重新核对。');
+  const draft=copy(unified);
+  const savedAt=now();
+  const id=applyBias121(draft,symbol,action,fields,savedAt);
+  if (draft.sections.intraday.state.revision!==state.revision)
+    draft.sections.intraday=makeEnvelope(draft.sections.intraday.state,savedAt);
+  unified=saveUnified(draft,{},'bias121_commit');
+  state=copy(unified.sections.intraday.state);
+  state.lastSavedAt=unified.savedAt;
+  lastRaw=JSON.stringify(unified); saveError='';
+  renderAll(); announce(symbol+' 已保存');
+  if (id && action.startsWith('fill')) {
+    collapsedCards.delete(symbol); renderAll();
+    document.getElementById(captureUi.domId(id))?.querySelector('.state-title')?.focus({preventScroll:true});
+  }
+}
+
 function handleAction(button) {
   const { action, symbol, value, opportunityId } = button.dataset; if (!ORDER.includes(symbol)) return;
   if (action.startsWith('expectation-')) {
@@ -7031,6 +7710,13 @@ function handleAction(button) {
   }
   if (!captureDataCurrent()) return;
   const record = state.records.find(record => record.id === opportunityId && record.symbol === symbol);
+  if (action.startsWith('b121-') && candidateSymbol(symbol)) {
+    const verb=action.slice(5), expectedRaw=lastRaw;
+    try { bias121Ui.open(symbol,verb,value,candidateCard(symbol),(kind,fields)=>commitCandidate(symbol,kind,fields,expectedRaw)); }
+    catch (error) { announce(error.message); }
+    return;
+  }
+  if (candidateSymbol(symbol) && ['setup','entry','plan-edit','clear-plan'].includes(action)) return;
   if (['stop-edit','stop-cancel','bof-to-pb','bof-revert','management-switch','entry','stage','end','trade-exit'].includes(action) && !record) return;
   if (action === 'stop-edit') { stopEditors.set(record.id, { draft: effectiveInitialStop(record) === null ? '' : String(effectiveInitialStop(record)), error: '' }); renderAll(); document.getElementById(`stop-${captureUi.domId(record.id)}`)?.focus({ preventScroll:true }); return; }
   if (action === 'stop-cancel') { stopEditors.delete(record.id); renderAll(); return; }
@@ -7114,7 +7800,7 @@ async function startChime() {
   attachAudioStateListener();
   chimeCoordinator.setAudioUnlocked(unlocked.ok && chimeOutput.audioUnlocked);
   if (!unlocked.ok) { chimeStatusMessage = unlocked.reason; renderChime(); announce(unlocked.reason); return; }
-  const permission = await chimeOutput.requestNotificationPermission(unified.sections.chime);
+  const permission = await chimeOutput.requestNotificationPermission(readChimeForOutput());
   if (reviewOwnsClock() || !chimeDataCurrent()) return;
   const result = await chimeCoordinator.start();
   chimeStatusMessage = result.ok ? (permission.message || '') : result.message;
@@ -7133,7 +7819,7 @@ async function previewChime() {
   attachAudioStateListener();
   chimeCoordinator.setAudioUnlocked(unlocked.ok && chimeOutput.audioUnlocked);
   if (!unlocked.ok) { chimeStatusMessage = unlocked.reason; renderChime(); return; }
-  const result = await chimeCoordinator.runPreview(() => chimeOutput.preview(unified.sections.chime, () => chimeCoordinator.canOutput()));
+  const result = await chimeCoordinator.runPreview(() => chimeOutput.preview(readChimeForOutput(), () => chimeCoordinator.canOutput()));
   chimeStatusMessage = result?.message || [result?.sound?.reason, result?.speech?.message].filter(Boolean).join(' ');
   if (chimeStatusMessage) announce(chimeStatusMessage);
   renderChime();
@@ -7147,8 +7833,8 @@ historyBody.addEventListener('click', event => { const history = event.target.cl
 document.querySelector('#archive-query').addEventListener('input', event => { archiveQuery = event.target.value; renderHistory(); });
 document.querySelector('#dialog-cancel').addEventListener('click', () => finishConfirmation(false)); document.querySelector('#dialog-confirm').addEventListener('click', () => safe(() => finishConfirmation(true), { phase: 'confirmation' })); dialog.addEventListener('cancel', event => { event.preventDefault(); finishConfirmation(false); });
 document.querySelector('#data-tools').addEventListener('click', () => { document.querySelector('#data-feedback').textContent = ''; dataDialog.showModal(); }); document.querySelector('#data-close').addEventListener('click', () => dataDialog.close());
-document.querySelector('#export-today').addEventListener('click', () => { download(exportMarkdown(state, 'today'), `日内机会_${dateKey(now())}.md`, 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
-document.querySelector('#export-all').addEventListener('click', () => { download(exportMarkdown(state, 'all'), '日内机会_全部.md', 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
+document.querySelector('#export-today').addEventListener('click', () => { download(exportMarkdown(state, 'today',now(),unified?.sections.bias121), `日内机会_${dateKey(now())}.md`, 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
+document.querySelector('#export-all').addEventListener('click', () => { download(exportMarkdown(state, 'all',now(),unified?.sections.bias121), '日内机会_全部.md', 'text/markdown;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成 Markdown 下载；当前任务未修改。'; });
 document.querySelector('#bias-preview-label').hidden = !localBiasDemo;
 document.querySelector('#reset-bias-demo').hidden = !localBiasDemo;
 document.querySelector('#reset-bias-demo').addEventListener('click', () => {
@@ -7157,12 +7843,21 @@ document.querySelector('#reset-bias-demo').addEventListener('click', () => {
   openConfirmation({kind:'reset-bias-demo'},'恢复三张卡的演示方案？','将替换两套偏见、权限、依据及复核文字。当前机会、持仓和历史仍然保留。','恢复演示方案');
 });
 document.querySelector('#export-json').addEventListener('click', () => { const payload = unified ? copy(unified) : makeEnvelope(state); download(JSON.stringify(payload, null, 2), `交易控制中心_完整备份_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成完整备份下载（状态卡、风险管理器与外观）。'; });
+document.querySelector('#legacy-compat-export')?.addEventListener('click', () => {
+  const feedback=document.querySelector('#data-feedback');
+  try {
+    if (!candidateMode || !unified || corruption) return;
+    const snapshot=exportLegacy121(unified);
+    download(JSON.stringify(snapshot,null,2),'交易控制中心_V1.1_兼容副本.json','application/json');
+    feedback.textContent='已生成 V1.1 兼容副本。请同时保留包含候选判断和委托明细的完整 JSON。';
+  } catch (error) { feedback.textContent=error.message; }
+});
 document.querySelector('#export-risk-json').addEventListener('click', () => { download(JSON.stringify(unified?.sections.riskManager || { schemaVersion: 2, selectedAccountId: null, accounts: [] }, null, 2), `Trading_Risk_Manager_备份_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已生成风险管理器分项 JSON。'; });
 document.querySelector('#export-raw').addEventListener('click', () => { download(lastRaw || '', `日内状态卡_原始存档_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已导出未经解析的原始存档；原数据未修改。'; });
 document.querySelector('#export-chime-raw').addEventListener('click', () => { download(recoveryLegacyRaw ?? '', `自然周期报时_原始旧设置_${dateKey(now())}.json`, 'application/json;charset=utf-8'); document.querySelector('#data-feedback').textContent = '已导出未经解析的原始旧报时设置；本地原数据未修改。'; });
 document.querySelector('#ignore-legacy-chime').addEventListener('click', () => { if (!legacyChimeRecovery) return; openConfirmation({ kind: 'ignore-legacy-chime' }, '忽略无法识别的旧报时设置？', '将保留旧报时键原始内容，并以默认报时设置升级统一存档。状态卡、风险管理器及外观保持原值；此选择不会删除或改写旧键。', '忽略并使用默认值', '只有确认不再迁移旧报时设置时继续。'); });
 document.querySelector('#import-json').addEventListener('click', () => { if (writeLocked()) return; document.querySelector('#import-file').value = ''; document.querySelector('#import-file').click(); });
-document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; try { if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到存档冲突或回读不一致；请刷新读取最新状态后再恢复备份。'; return; } if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB 限制'); const raw = await file.text(); const parsed = parseBackupRaw(raw); const preview = normalizeImport(parsed, unified); preview.state = withBiasBoard(preview.state); assertArchiveRetention(state,preview.state.sections.intraday.state); if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到其他标签页写入；恢复未应用。'; return; } dataDialog.close(); openConfirmation({ kind: 'restore', unified: preview.state, importKind: preview.kind, migrated: preview.migration?.migrated === true }, '确认导入备份？', `${importSummary(preview.kind, preview.state, preview.migration)}\n\n导入前会先保存当前完整存档快照；导入不会产生订单。`, '确认导入', '请先导出当前完整 JSON 备份。确认前若检测到其他标签页写入，本次导入将取消。'); } catch (error) { document.querySelector('#data-feedback').textContent = `未导入：${error.code === 'V6_ARCHIVE_RETENTION_REQUIRED' ? error.message : captureMigrationMessage(error)}。原数据未改变。`; } finally { event.target.value = ''; } });
+document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; try { if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到存档冲突或回读不一致；请刷新读取最新状态后再恢复备份。'; return; } if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB 限制'); const raw = await file.text(); const parsed = parseBackupRaw(raw); const preview = normalizeImport(parsed, unified); preview.state = withBiasBoard(preview.state); assertArchiveRetention(state,preview.state.sections.intraday.state); assertCandidateRetention(unified,preview.state); if (writeLocked()) { document.querySelector('#data-feedback').textContent = '检测到其他标签页写入；恢复未应用。'; return; } dataDialog.close(); openConfirmation({ kind: 'restore', unified: preview.state, importKind: preview.kind, migrated: preview.migration?.migrated === true }, '确认导入备份？', `${importSummary(preview.kind, preview.state, preview.migration)}\n\n导入前会先保存当前完整存档快照；导入不会产生订单。`, '确认导入', '请先导出当前完整 JSON 备份。确认前若检测到其他标签页写入，本次导入将取消。'); } catch (error) { document.querySelector('#data-feedback').textContent = `未导入：${['V6_ARCHIVE_RETENTION_REQUIRED','BIAS121_RETENTION_REQUIRED','BIAS121_INVALID'].includes(error.code) ? error.message : captureMigrationMessage(error)}。原数据未改变。`; } finally { event.target.value = ''; } });
 document.querySelector('#storage-retry').addEventListener('click', () => { if (!writeLocked()) persist(); });
 document.querySelector('#start-fresh').addEventListener('click', () => { if (!writeLocked()) openConfirmation({ kind: 'fresh' }, '开始空白工作区？', '将以空白三卡开始，并在下一次保存时替换当前无法读取的本地存档。请先导出原始存档（如需保留）。', '确认开始空白', '恢复有效 JSON 备份不会覆盖原存档；开始空白工作区会在下次保存时替换它。'); });
 window.addEventListener('storage', event => { if (event.key === UNIFIED_KEY && event.newValue !== lastRaw) { externalConflict = true; saveError = 'Conflict'; chimeCoordinator?.invalidate('检测到统一存档外部修改；本页报时已停止。'); storageStatus(); renderChime(); } });
@@ -7182,7 +7877,11 @@ chimeCoordinator = createCoordinator({
   isAudioUnlocked: () => chimeOutput.audioUnlocked,
   onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
 });
-chimeScheduler = createScheduler({ coordinator: chimeCoordinator, output: chimeOutput, getChime: () => unified?.sections?.chime, onStatus: message => { chimeStatusMessage = message; renderChime(); } });
+function readChimeForOutput() {
+  const chime=unified?.sections?.chime;
+  return candidateMode && chime ? {...chime,notifyEnabled:false} : chime;
+}
+chimeScheduler = createScheduler({ coordinator: chimeCoordinator, output: chimeOutput, getChime: readChimeForOutput, onStatus: message => { chimeStatusMessage = message; renderChime(); } });
     // Consume the mode-switch guard once. A later reload must not pause every running tab.
     if (chimeExecutionPreference.startRequired && !chimeExecutionPreference.invalid && pauseChime()?.ok) {
       try {
@@ -7218,8 +7917,12 @@ chimeView = initChimeView({
   summaryHost: document.querySelector('#chime-summary-host'), settingsHost: document.querySelector('#chime-settings-host'),
   onSlotChange: (slotId, next) => persistChime(next, slotId),
   onPreferenceChange: (_key, next) => persistChime(next),
-  mode: chimeExecution.mode, onModeChange: next => { void chimeModeSwitch.switchMode(next); }, getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
-  onStart: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); }, onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); }, onPreview: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
+  mode: chimeExecution.mode, browserOnly:candidateMode && !retireNativeChime, retireNative:retireNativeChime,
+  onModeChange: next => { if (!candidateMode || (retireNativeChime && next==='browser')) void chimeModeSwitch.switchMode(next); },
+  getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
+  onStart: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); },
+  onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); },
+  onPreview: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
 });
 if (reviewEnabled) {
   reviewView=mountReview({storage,read:readReview,save:saveReview,current:chimeDataCurrent,blocker:reviewBlocker,

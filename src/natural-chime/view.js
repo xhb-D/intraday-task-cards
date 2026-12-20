@@ -28,21 +28,24 @@ function makeButton(text, action, className = '') {
   return button;
 }
 
-export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange }) {
+export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, retireNative = false }) {
   if (!summaryHost || !settingsHost) return { render() {}, refreshVoices() {}, showMessage() {} };
 
   const summary = node('section', 'chime-panel'); summary.setAttribute('aria-label', '自然周期报时');
   const modeSelect = document.createElement('select'); modeSelect.dataset.chimeExecutionMode = 'true'; modeSelect.setAttribute('aria-label', '本机报时方式');
   for (const [value, text] of [['browser', '浏览器报时'], ['native', '后台助手报时']]) { const option = node('option', '', text); option.value = value; modeSelect.appendChild(option); }
   modeSelect.value = mode;
-  const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
+  const modeHint = node('p', 'chime-message', retireNative ? '新版使用浏览器报时。切换前会先确认旧助手已暂停。' : mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
   modeSelect.addEventListener('change', () => { const next = modeSelect.value; modeSelect.value = mode; onModeChange?.(next); });
   const setupButton = makeButton('安装和连接说明', 'setup');
   const setupHelp = node('p', 'chime-message', '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
+  setupButton.hidden = retireNative;
   setupButton.addEventListener('click', () => { setupHelp.hidden = !setupHelp.hidden; });
   const modeRow = node('div', 'chime-mode-row');
   append(modeRow, controlLabel('本机报时方式', modeSelect, 'chime-mode-label'), modeHint, setupButton);
-  append(summary, modeRow, setupHelp);
+  if (browserOnly) {
+    append(summary,node('p','chime-message','本地候选使用浏览器报时。关闭页面后停止。'));
+  } else append(summary, modeRow, setupHelp);
   const clock = node('time', 'chime-clock', '北京时间 --:--:--'); clock.dataset.chimeClock = 'true';
   const runtimeStatus = node('p', 'chime-runtime', '全局已暂停'); runtimeStatus.dataset.chimeRuntime = 'true'; runtimeStatus.setAttribute('role', 'status'); runtimeStatus.setAttribute('aria-live', 'polite');
   const tags = node('div', 'chime-tags'); tags.dataset.chimeTags = 'true'; tags.setAttribute('role', 'list');
@@ -56,7 +59,9 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
   const notifyEnabled = document.createElement('input'); notifyEnabled.type = 'checkbox'; notifyEnabled.dataset.chimePreference = 'notifyEnabled';
   const notifyToggle = controlLabel(mode === 'native' ? '系统通知（后台助手不使用）' : '浏览器系统通知', notifyEnabled, 'chime-check');
   const preferenceError = node('p', 'chime-slot-error'); preferenceError.dataset.preferenceError = 'true'; preferenceError.setAttribute('role', 'status'); preferenceError.setAttribute('aria-live', 'polite');
-  append(preferences, preferencesLegend, voiceToggle, controlLabel('播放声音', voiceSelect, 'chime-field'), notifyToggle, preferenceError);
+  append(preferences, preferencesLegend, voiceToggle, controlLabel('播放声音', voiceSelect, 'chime-field'));
+  if (!browserOnly) append(preferences,notifyToggle);
+  append(preferences,preferenceError);
   const actions = node('div', 'chime-actions');
   const startButton = makeButton('开始报时', 'start', 'chime-primary');
   const pauseButton = makeButton('暂停', 'pause');
@@ -218,9 +223,9 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
       if (currentChime?.selectedVoiceURI && !(getVoices?.() || []).some(v => v.voiceURI === currentChime.selectedVoiceURI)) messages.push('已保存的声音在后台助手中不可用，当前使用中文默认声音。');
       message.textContent = messages.join(' '); message.hidden = !message.textContent;
       const unavailable = status.connectionState !== 'CONNECTED' || status.busy;
-      startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid || inactive);
+      startButton.disabled = Boolean(retireNative || status.locked || unavailable || status.preferenceInvalid || inactive);
       pauseButton.disabled = Boolean(status.locked || unavailable || status.runtimeState !== 'RUNNING');
-      previewButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
+      previewButton.disabled = Boolean(retireNative || status.locked || unavailable || status.preferenceInvalid);
       runtimeStatus.dataset.kind = messages.length ? 'error' : 'normal';
       return;
     }

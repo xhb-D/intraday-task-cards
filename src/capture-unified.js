@@ -1,3 +1,4 @@
+import { bias121 } from './bias121.js';
 import { reviewModel } from './review.js';
 import { copy } from './model.js';
 import { intradayV6 } from './intraday-v6/index.js';
@@ -7,6 +8,7 @@ import { migrateState, RISK_MANAGER_SCHEMA_VERSION } from './risk-manager/migrat
 import { CHIME_LEGACY_KEY, defaultChime, migrateLegacyChime, validateChime } from './natural-chime/model.js';
 
 export const UNIFIED_KEY = 'trading-control-center:v1';
+export const PRE_BIAS121_KEY = 'trading-control-center:v1:before-bias121';
 export const PRE_REVIEW_KEY = 'trading-control-center:v1:before-review';
 export const PRE_IMPORT_KEY = 'trading-control-center:v1:pre-import';
 export const PRE_UPGRADE_KEY = 'trading-control-center:v1:pre-upgrade';
@@ -121,20 +123,24 @@ export function withBiasBoard(value, demo = false) {
   validateUnified(value);
   return {...value,schemaVersion:3,sections:{...value.sections,dailyBias:intradayV6.createBiasBoard(value.sections.intraday.state.cards,demo)}};
 }
-export function validateUnified(value) {
+export function validateUnified(value, candidate = false) {
   if (value?.schemaVersion === 3) {
     validateEnvelopeHeader(value,3);
-    const extra = Object.hasOwn(value.sections,'review');
-    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias',...(extra?['review']:[])],'sections');
-    if (extra) reviewModel.validate(value.sections.review);
+    const extra = ['review','bias121'].filter(key=>Object.hasOwn(value.sections,key));
+    exactKeys(value.sections,['intraday','riskManager','chime','dailyBias',...extra],'sections');
+    if (extra.includes('bias121')) bias121.validate(value.sections.bias121,value.sections.intraday.state.records);
+    if (extra.includes('review')) reviewModel.validate(value.sections.review);
     intradayV6.validateBiasBoard(value.sections.dailyBias);
-    const {dailyBias,review,...sections} = value.sections;
-    return validateUnified({...value,schemaVersion:2,sections});
+    const {dailyBias,review,bias121: candidate,...sections} = value.sections;
+    return validateUnified({...value,schemaVersion:2,sections},Boolean(candidate));
   }
   validateEnvelopeHeader(value, 2);
   exactKeys(value.sections, ['intraday', 'riskManager', 'chime'], 'sections');
   exactKeys(value.sections.intraday, ['app', 'schemaVersion', 'savedAt', 'state', 'timezone'], 'sections.intraday');
-  validateEnvelope(value.sections.intraday); intradayV6.assertV6State(value.sections.intraday?.state); validateRisk(value.sections.riskManager); validateChime(value.sections.chime); validatePreferences(value.preferences); return true;
+  validateEnvelope(value.sections.intraday); intradayV6.assertV6State(value.sections.intraday?.state); validateRisk(value.sections.riskManager); validateChime(value.sections.chime); validatePreferences(value.preferences);
+  if (!candidate && value.sections.intraday.state.records.some(record=>record.candidate121))
+    fail('缺少候选成交事实记录','sections.bias121','BIAS121_INVALID');
+  return true;
 }
 
 export function migrateUnified(value, { migratedAt = Date.now() } = {}) {
@@ -304,6 +310,10 @@ export function commitUnified(storage, state, { preImport = false, expectedRaw }
   let prior;
   try { prior = storage.getItem(UNIFIED_KEY); } catch (cause) { throw Object.assign(new Error('读取统一存档失败'), { code: 'STORAGE_READ_FAILED', cause }); }
   if (expectedRaw !== undefined && prior !== expectedRaw) throw Object.assign(new Error('导入确认期间存档已被其他页面修改'), { code: 'REVISION_CONFLICT' });
+  if (state.sections.bias121 && prior && !JSON.parse(prior).sections?.bias121 && storage.getItem(PRE_BIAS121_KEY) === null) {
+    storage.setItem(PRE_BIAS121_KEY,prior);
+    if (storage.getItem(PRE_BIAS121_KEY) !== prior) throw Object.assign(new Error('候选升级前快照回读失败'), {code:'PRE_UPGRADE_SNAPSHOT_FAILED'});
+  }
   // Old clients validate an exact list of sections. Preserve the pre-review archive once.
   if (state.sections.review && prior && !JSON.parse(prior).sections?.review && storage.getItem(PRE_REVIEW_KEY) === null) {
     storage.setItem(PRE_REVIEW_KEY,prior);
@@ -335,4 +345,43 @@ export function commitUnified(storage, state, { preImport = false, expectedRaw }
       code: rolledBack ? 'CANONICAL_WRITE_FAILED' : 'POST_WRITE_MISMATCH', cause, rolledBack
     });
   }
+}
+
+export function exportLegacy121(unified) {
+  validateUnified(unified);
+  const next = copy(unified);
+  const board = next.sections.bias121;
+  delete next.sections.bias121;
+  for (const symbol of bias121.symbols) {
+    const records = next.sections.intraday.state.records.filter(record=>record.symbol===symbol && record.endedAt===null);
+    if (new Set(records.map(record=>record.direction)).size > 1)
+      throw new Error('该品种仍有反向仓单，请先核对实际状态。V1.1 无法表示同时存在的双向活动记录。');
+    if (bias121.openOrders(board,symbol).length) {
+      next.sections.review ??= reviewModel.initial();
+      next.sections.review.cards[symbol].pending = true;
+    }
+  }
+  for (const record of next.sections.intraday.state.records) {
+    if (record.candidate121 && record.endedAt===null)
+      throw new Error('仍有候选下登记的活动机会或持仓。V1.1 无法恢复其判断状态，请先保留完整备份，并在候选页继续管理。');
+    delete record.candidate121;
+    delete record.actualFill121;
+  }
+  validateUnified(next);
+  return next;
+}
+
+export function assertCandidateRetention(before, after) {
+  const old = before?.sections.bias121, next = after?.sections.bias121;
+  if (!old) return;
+  const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+  const valid = next && Object.entries(old.cards).every(([symbol,rows])=>same(rows,next.cards[symbol]?.slice(0,rows.length) ?? [])) &&
+    old.orders.every((order,index)=> {
+      const match=next.orders[index];
+      return match && (order.closed ? same(order,match) : same(order,{...match,closed:null}));
+    }) && Object.entries(old.trades).every(([id,trade])=>{
+      const match=Object.hasOwn(next.trades,id) && next.trades[id];
+      return match && (trade.fill ? same(trade,match) : same(trade,{...match,fill:null}));
+    });
+  if (!valid) throw Object.assign(new Error('此备份会移除或改写候选复核、仓单或成交记录。请在独立预览环境恢复。'),{code:'BIAS121_RETENTION_REQUIRED'});
 }

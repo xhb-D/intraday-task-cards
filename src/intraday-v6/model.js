@@ -104,20 +104,68 @@ export function chooseSetup(state, symbol, type, time = Date.now(), decision = n
     const pending = activeOpportunityForSymbol(next, symbol);
     if (pending?.type === type) return { changed: false, reason: 'same' };
     if (pending) { preflightTime(pending, time); closeRecord(next, pending, 'canceled', time); }
-    let id;
-    do { next.sequence += 1; id = `op-${next.sequence}-${time.toString(36)}`; } while (next.records.some(record => record.id === id));
-    const opportunity = { id, symbol, direction, type, zone: null, createdAt: time, registeredAt: time,
-      biasAtRegistration: card.bias, structure3mAtRegistration: card.structure3m, invalidReason: null, migrationReason: null,
-      enteredAt: null, endedAt: null, reason: null, attention: 'wait', stageSince: time,
-      stages: [{ state: 'wait', start: time, end: null }], researchCapture: { eventSequence: 0, manualEvents: [] }, exitCapture: null };
+    const opportunity = newOpportunity(next,symbol,type,direction,time,card.bias,card.structure3m);
     if (decision) {
       card.direction = direction;
       opportunity.dailyBiasAtRegistration = structuredClone(decision);
       opportunity.biasAtRegistration = decision.plans[decision.scheme === 'both' ? 'conservative' : decision.scheme].bias;
       opportunity.structure3mAtRegistration = 'unjudged';
     }
-    next.records.push(opportunity); return { changed: true, opportunity };
+    return { changed: true, opportunity };
   });
+}
+
+function newOpportunity(state,symbol,type,direction,time,bias,structure) {
+  let id;
+  do { state.sequence += 1; id = `op-${state.sequence}-${time.toString(36)}`; }
+  while (state.records.some(record => record.id === id));
+  const opportunity = { id, symbol, direction, type, zone: null, createdAt: time, registeredAt: time,
+    biasAtRegistration: bias, structure3mAtRegistration: structure, invalidReason: null, migrationReason: null,
+    enteredAt: null, endedAt: null, reason: null, attention: 'wait', stageSince: time,
+    stages: [{ state: 'wait', start: time, end: null }], researchCapture: { eventSequence: 0, manualEvents: [] }, exitCapture: null };
+  state.records.push(opportunity);
+  return opportunity;
+}
+
+export function registerCandidateOpportunity(state,symbol,type,direction,bias,time) {
+  return transact(state,next=>{
+    assertSymbol(symbol);
+    if (!own(CREATABLE_SETUPS,type) || !['long','short'].includes(direction) ||
+        !own(BIASES,bias) || !safeTime(time)) fail('V6_CANDIDATE_INPUT_INVALID','opportunity');
+    if (activeOpportunityForSymbol(next,symbol) || activeTradesForSymbol(next,symbol).some(r=>r.direction!==direction))
+      return {changed:false,reason:'locked'};
+    const opportunity = newOpportunity(next,symbol,type,direction,time,bias,'unjudged');
+    opportunity.candidate121 = true;
+    next.cards[symbol].direction = direction;
+    return {changed:true,opportunity};
+  });
+}
+
+export function recordActualFill121(state,symbol,type,direction,time,sourceId=null) {
+  return transact(state,next=>{
+    assertSymbol(symbol);
+    if (!own(CREATABLE_SETUPS,type) || !['long','short'].includes(direction) || !safeTime(time))
+      fail('V6_ACTUAL_FILL_INVALID','opportunity');
+    const source=sourceId===null ? null : recordFor(next,sourceId);
+    if (source) {
+      requirePending(source);
+      preflightTime(source,time);
+      if (source.symbol!==symbol || source.direction!==direction) fail('V6_ACTUAL_FILL_INVALID','opportunity');
+    }
+    // A legacy opportunity retains its original decision without fabricating an entry decision.
+    const opportunity=source?.candidate121 && source.type===type ? source :
+      newOpportunity(next,symbol,type,direction,time,'neutral','unjudged');
+    if (source && source!==opportunity) closeRecord(next,source,'canceled',time);
+    opportunity.candidate121 = true;
+    opportunity.actualFill121 = true;
+    openPosition(opportunity,time);
+    return {changed:true,opportunity};
+  });
+}
+
+function openPosition(record,time) {
+  record.stages.at(-1).end = time; record.enteredAt = time; record.stageSince = time;
+  record.stages.push({ state: 'position', start: time, end: null });
 }
 
 export function setOpportunityStage(state, id, stage, time = Date.now()) {
@@ -140,8 +188,8 @@ export function markEntered(state, id, time = Date.now(), confirmed = false, dec
       if (decision.direction !== record.direction) return {changed:false,reason:'direction'};
       record.dailyBiasAtEntry = structuredClone(decision);
     }
-    record.stages.at(-1).end = time; record.enteredAt = time; record.stageSince = time;
-    record.stages.push({ state: 'position', start: time, end: null }); return { changed: true };
+    openPosition(record,time);
+    return { changed: true };
   });
 }
 

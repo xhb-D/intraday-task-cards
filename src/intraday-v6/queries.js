@@ -20,10 +20,13 @@ export function activeTradesForSymbol(state, symbol) {
 
 export function effectiveDirectionForSymbol(state, symbol) {
   const trades = activeTradesForSymbol(state, symbol), pending = activeOpportunityForSymbol(state, symbol);
-  const directions = new Set(trades.map(r => r.direction));
-  if (directions.size > 1 || trades.length && pending && pending.direction !== trades[0].direction) {
+  const planned = trades.filter(record=>!record.actualFill121);
+  const directions = new Set(planned.map(r => r.direction));
+  if (directions.size > 1 || planned.length && pending && pending.direction !== planned[0].direction) {
     throw Object.assign(new Error('活动记录交易方向冲突'), { code: 'V6_DIRECTION_CONFLICT', path: 'records' });
   }
+  const heldDirections = new Set(trades.map(record=>record.direction));
+  if (heldDirections.size > 1) return 'none';
   return trades[0]?.direction ?? pending?.direction ?? state.cards[symbol].direction;
 }
 
