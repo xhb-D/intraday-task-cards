@@ -135,7 +135,11 @@ for (const offline of [false, true]) {
     const canonical = h.data.get(UNIFIED_KEY);
     assert.match(h.home.textContent, /旧后台助手.*已连接.*已暂停/);
     assert.doesNotMatch(h.home.textContent, /配置未同步|点击开始报时同步/);
-    assert.equal(find(h.home, element => element.dataset.chimeAction === 'start'), null);
+    for (const [action, label] of [['start', '开始报时'], ['pause', '暂停'], ['preview', '试听提示音']]) {
+      const control = find(h.home, element => element.dataset.chimeAction === action);
+      assert.equal(control.textContent, label);
+      assert.equal(control.disabled, true);
+    }
     const button = find(h.home, element => element.dataset.chimeAction === 'switch-browser');
     assert.equal(button.textContent, '切换到浏览器报时');
     assert.equal(button.disabled, false);

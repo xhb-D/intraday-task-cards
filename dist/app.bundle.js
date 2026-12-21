@@ -5228,12 +5228,13 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
   if (!browserOnly) append(preferences,notifyToggle);
   append(preferences,preferenceError);
   const actions = node('div', 'chime-actions');
-  const startButton = makeButton(retireNative ? '切换到浏览器报时' : '开始报时', retireNative ? 'switch-browser' : 'start', 'chime-primary');
+  const startButton = makeButton('开始报时', 'start', retireNative ? '' : 'chime-primary');
   const pauseButton = makeButton('暂停', 'pause');
   const previewButton = makeButton('试听提示音', 'preview');
+  const switchButton = makeButton('切换到浏览器报时', 'switch-browser', 'chime-primary');
   const settingsLink = node('a', 'chime-link', '报时设置 →'); settingsLink.href = '#/chime';
-  append(actions, startButton);
-  if (!retireNative) append(actions, pauseButton, previewButton);
+  append(actions, startButton, pauseButton, previewButton);
+  if (retireNative) append(actions, switchButton);
   append(actions, settingsLink);
   const message = node('p', 'chime-message'); message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite'); message.dataset.chimeMessage = 'true';
   const periodFooter = node('div', 'chime-period-footer');
@@ -5306,12 +5307,10 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
   voiceEnabled.addEventListener('change', () => changePreference('voiceEnabled', voiceEnabled.checked));
   voiceSelect.addEventListener('change', () => changePreference('selectedVoiceURI', voiceSelect.value));
   notifyEnabled.addEventListener('change', () => changePreference('notifyEnabled', notifyEnabled.checked));
-  startButton.addEventListener('click', () => {
-    if (retireNative) onModeChange?.('browser');
-    else onStart?.();
-  });
+  startButton.addEventListener('click', () => onStart?.());
   pauseButton.addEventListener('click', () => onPause?.());
   previewButton.addEventListener('click', () => onPreview?.());
+  switchButton.addEventListener('click', () => onModeChange?.('browser'));
 
   function refreshVoices(chime = currentChime) {
     const voices = mode === 'native' ? (getVoices?.() || []) : (globalThis.speechSynthesis?.getVoices?.() || []);
@@ -5376,13 +5375,17 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
     if (mode === 'native') {
       const connectionText = NATIVE_STATUS_LABELS[status.connectionState || 'DISCONNECTED'] || '状态未知';
       const runtimeText = NATIVE_STATUS_LABELS[status.runtimeState || 'UNKNOWN'] || '状态未知';
+      const unavailable = status.connectionState !== 'CONNECTED' || status.busy;
       if (retireNative) {
         runtimeStatus.textContent = `旧后台助手 · ${connectionText} · ${runtimeText}`;
         const progress = status.modeSwitch?.busy;
         const result = status.modeSwitch?.message;
-        message.textContent = progress ? '正在确认旧助手已暂停…' : result || '切换后会保留报时设置。页面刷新后点击「开始报时」。';
+        message.textContent = progress ? '正在确认旧助手已暂停…' : result || '首次切换到浏览器报时后，即可开始报时或试听。';
         message.hidden = false;
-        startButton.disabled = Boolean(status.locked || status.busy || progress);
+        startButton.disabled = true;
+        pauseButton.disabled = Boolean(status.locked || progress || unavailable || status.runtimeState !== 'RUNNING');
+        previewButton.disabled = true;
+        switchButton.disabled = Boolean(status.locked || status.busy || progress);
         runtimeStatus.dataset.kind = result ? 'error' : 'normal';
         return;
       }
@@ -5404,7 +5407,6 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
       if (status.helperStatus?.tls?.state === 'TLS_ROOT_REPLACEMENT_REQUIRED') messages.push('本机 HTTPS 根证书需明确更换；请按个人版恢复说明处理。');
       if (currentChime?.selectedVoiceURI && !(getVoices?.() || []).some(v => v.voiceURI === currentChime.selectedVoiceURI)) messages.push('已保存的声音在后台助手中不可用，当前使用中文默认声音。');
       message.textContent = messages.join(' '); message.hidden = !message.textContent;
-      const unavailable = status.connectionState !== 'CONNECTED' || status.busy;
       startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid || inactive);
       pauseButton.disabled = Boolean(status.locked || unavailable || status.runtimeState !== 'RUNNING');
       previewButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
