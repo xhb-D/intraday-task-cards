@@ -284,37 +284,27 @@
 .db-state-notes dt { color:var(--text-secondary) }
 .db-state-notes dd { margin:0 0 3px; white-space:pre-wrap; overflow-wrap:anywhere }
 
-/* Attention review. Keep the Daily Bias grids and semantic direction colors. */
-body[data-review] { --rv-blue:light-dark(#125cb1,#86bcff); --rv-dim:light-dark(#535c6a,#acbbce) }
-body[data-review] .tf, .capture-card:has([data-rv=low]:disabled) .card-hide { display:none }
-body[data-review] .capture-card { grid-template-rows:auto auto 1fr auto; align-content:start }
-body[data-review] .capture-card:not(.is-collapsed) { grid-template-rows:auto }
-body[data-review] .db-board { margin:0; align-content:start }
-body[data-review] .db-states { display:grid; gap:10px }
-body[data-review] .capture-card:has([data-period="5"]) { border-top-color:var(--rv-blue) }
-body[data-review] .subtitle span { font-weight:650; color:var(--rv-blue) }
-.rv-bar,.rv-alert { background:var(--bg-surface); border:1px solid var(--border-primary); border-radius:12px; padding:12px 15px }
-.rv-line,.rv-title,.rv-tools,.rv-alert,.rv-lock { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
-.rv-title,.rv-tools { justify-content:flex-start; gap:10px }
-.rv-title strong { font-size:16px }
-.rv-bar button,.rv-seg button,.rv-alert button { border:1px solid var(--border-primary); background:var(--bg-surface); color:var(--text-primary); font-size:13px; font-weight:550; border-radius:7px; padding:5px 11px; min-height:32px }
-.rv-bar button:hover,.rv-alert button:hover,.rv-edit:hover,.rv-seg button:hover { border-color:var(--rv-blue) }
-#rv-on { border-radius:22px; display:inline-flex; align-items:center; gap:7px; background:var(--bg-surface-secondary) }
-#rv-on::before { content:""; width:10px;height:10px;border-radius:50%;background:var(--rv-dim) }
-#rv-on[aria-checked=true],.rv-seg button[data-rv=high][aria-pressed=true] { background:var(--rv-blue);color:var(--bg-page);border-color:var(--rv-blue) }
-#rv-on[aria-checked=true]::before { background:currentColor }
-#rv-clock,.rv-next time { font-weight:650; font-size:16px; font-variant-numeric:tabular-nums; color:var(--text-primary); margin-left:3px }
-#rv-state,.rv-tools,.rv-next,.rv-foot,.rv-lock,.rv-edit,.rv-alert,#rv-audio { font-size:12px; line-height:1.55; color:var(--rv-dim) }
-.rv-foot,#rv-audio { margin-top:6px }
+/* Attention settings. Keep the Daily Bias grids and semantic direction colors. */
+body[data-attention] { --rv-blue:light-dark(#125cb1,#86bcff); --rv-dim:light-dark(#535c6a,#acbbce) }
+body[data-attention] .tf, .capture-card:has([data-rv=low]:disabled) .card-hide { display:none }
+body[data-attention] .capture-card { grid-template-rows:auto auto 1fr auto; align-content:start }
+body[data-attention] .capture-card:not(.is-collapsed) { grid-template-rows:auto }
+body[data-attention] .db-board { margin:0; align-content:start }
+body[data-attention] .db-states { display:grid; gap:10px }
+body[data-attention] .capture-card:has([data-period="5"]) { border-top-color:var(--rv-blue) }
+body[data-attention] .subtitle span { font-weight:650; color:var(--rv-blue) }
+.rv-alert { background:var(--bg-surface); border:1px solid var(--border-primary); border-radius:12px; padding:12px 15px }
+.rv-line,.rv-alert,.rv-lock { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
+.rv-seg button,.rv-alert button { border:1px solid var(--border-primary); background:var(--bg-surface); color:var(--text-primary); font-size:13px; font-weight:550; border-radius:7px; padding:5px 11px; min-height:32px }
+.rv-alert button:hover,.rv-edit:hover,.rv-seg button:hover { border-color:var(--rv-blue) }
 .rv-alert { margin:0 0 10px; font-size:14px; border-color:var(--rv-blue); color:var(--rv-blue); background:color-mix(in srgb,var(--rv-blue) 9%,var(--bg-surface)) }
 .rv-alert[hidden] { display:none }
-.rv-warn,#rv-audio { color:light-dark(#864b05,#f4c788);border-color:currentColor }
+.rv-warn { color:light-dark(#864b05,#f4c788);border-color:currentColor }
 .rv-card { min-width:0; display:grid; gap:7px; padding:0 0 10px; border-bottom:1px solid var(--border-primary) }
 .rv-seg { display:inline-flex; padding:3px; border-radius:9px; background:var(--bg-surface-secondary) }
 .rv-seg button { background:none; color:var(--rv-dim); border-color:transparent; padding:5px 10px; min-height:30px }
 .rv-seg [aria-pressed=true] { color:var(--text-primary);font-weight:650;background:var(--bg-surface);border-color:var(--border-primary) }
-.rv-next b { font-size:14px; color:var(--text-primary); margin-right:6px }
-.rv-card[data-period="5"] .rv-next b, .rv-lock:has(input:checked) span,.rv-card:has(button:disabled) .rv-lock span {color:var(--rv-blue)}
+.rv-lock:has(input:checked) span,.rv-card:has(button:disabled) .rv-lock span {color:var(--rv-blue)}
 .rv-edit { display:grid; width:100%; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:10px; padding:7px 9px; text-align:left; background:var(--bg-surface-secondary); border:1px solid transparent; border-radius:7px }
 .rv-edit strong { font-weight:500; color:var(--text-primary);overflow-wrap:anywhere;font-size:13px }
 .rv-edit span:last-child { color:var(--rv-blue) }
@@ -323,8 +313,4 @@ body[data-review] .subtitle span { font-weight:650; color:var(--rv-blue) }
 #rv-dialog label { display:grid; gap:6px; margin:14px 0; font-size:13px; font-weight:600 }
 #rv-dialog input { width:100%; min-width:0; font-weight:400; font-size:14px; border:1px solid var(--border-primary); padding:9px; border-radius:7px; background:var(--bg-surface-secondary); color:var(--text-primary) }
 #rv-dialog p { font-size:12px; line-height:1.6 }
-@media(max-width:629px){.rv-bar{padding:10px}.rv-tools,.rv-title{gap:6px}.rv-bar button,.rv-seg button{padding:5px 8px}.rv-tools{justify-content:space-between;width:100%}body[data-review] .commodity-dashboard-summary,body[data-review] .commodity-dashboard-actions{flex-wrap:wrap;white-space:normal}}
-
-#review-host {margin:0 0 12px}
-body[data-review] #home-top-region[hidden] {display:none}
-#review-exclusive {margin-block:12px;color:var(--text-secondary)}
+@media(max-width:629px){.rv-seg button{padding:5px 8px}body[data-attention] .commodity-dashboard-summary,body[data-attention] .commodity-dashboard-actions{flex-wrap:wrap;white-space:normal}}

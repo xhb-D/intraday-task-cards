@@ -2997,10 +2997,8 @@ function applyBias121(unified, symbol, action, fields, at) {
 }
 
 
-
 const reviewModel = (() => {
   const symbols = ['CL','ES','GC'];
-  const minute = 60000;
   const exact = (obj, keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
     Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj,k));
   function initial() {
@@ -3020,64 +3018,17 @@ const reviewModel = (() => {
     const lock = [held && '有持仓',card.pending && '入场挂单待成交'].filter(Boolean).join('、');
     return {lock,period:lock || card.focus ? 5 : 30};
   }
-  function next(rows, now) {
-    return rows.length ? nextBoundary(Math.min(...rows.map(r=>r.period)),now) : null;
-  }
-  function due(rows, at) {
-    const names = rows.filter(r => at % (r.period*minute) === 0).map(r=>r.symbol);
-    if (!names.length) return null;
-    const full = at % (30*minute) === 0;
-    return {at,full,names,text:names.join('、') + (full ? '  ·  30M 完整复核正式偏见及权限' : '  ·  5M 复核动能与当前任务')};
-  }
-  // A delayed callback consumes at most one boundary. A skipped interval is never replayed.
-  function advance(rows, target, now) {
-    const stale = target !== null && now - target > 3000;
-    // After sleep, only an on-time current close is eligible. Never replay the backlog.
-    const at = stale ? now - now % (5*minute) : target;
-    return {stale,event:at !== null && now >= at && now-at <= 3000 ? due(rows,at) : null,next:next(rows,now)};
-  }
-  // Keep the boundary stamp inside the same exclusive lock as audio dispatch, even on tab handover.
-  async function once({locks,storage,at,allowed,play}) {
-    if (!locks?.request) throw new Error('浏览器无法协调多页声音，已保留页面提示');
-    const key = 'trading-control-center:review:last-chime:v1';
-    return locks.request(CHIME_LOCK_NAME,{mode:'exclusive',ifAvailable:true},async lock=>{
-      if (!lock || !allowed()) return false;
-      const previous = storage.getItem(key);
-      if (Number(previous) >= at) return false;
-      storage.setItem(key,String(at));
-      if (storage.getItem(key) !== String(at)) return false;
-      // Keep the reservation on ambiguous errors, release it on a confirmed non-play.
-      if (allowed() && await play() !== false) return true;
-      if (storage.getItem(key) === String(at)) {
-        if (previous === null) storage.removeItem(key);
-        else storage.setItem(key,previous);
-      }
-      return false;
-    });
-  }
-  return {symbols,initial,validate,status,next,due,advance,once};
+  return {symbols,initial,validate,status};
 })();
 
-function mountReview({storage,read,save,current,blocker,host,cards,rows,escape}) {
-  const model = reviewModel;
-  const audio = createOutputAdapter();
-  const time = t => clockLabel(t,undefined,false);
-  let target = null, previous = Date.now(), timeout, active = false, hiddenAt = null, pageActive = true;
+function mountAttention({ read, save, current, cards, rows, escape }) {
   const $ = selector => document.querySelector(selector);
-  host.innerHTML = `<section class="rv-bar" aria-label="复核提醒设置">
-    <div class="rv-line"><div class="rv-title"><strong>复核提醒</strong>
-    <button type="button" id="rv-on" role="switch" aria-label="全局复核提醒" aria-checked="false">关闭</button>
-    <span id="rv-state"></span></div>
-    <div class="rv-tools"><span>北京时间 <time id="rv-clock"></time></span>
-    <button type="button" id="rv-sound" aria-pressed="true">声音开</button>
-    <button type="button" id="rv-test">试听</button></div></div>
-    <div class="rv-foot">开启后取代自然周期报时，休市时请关闭。持仓和挂单均为人工登记，未连接券商或实时行情。</div>
-    <div id="rv-audio" role="status" hidden></div></section>`;
-  const message = $('#rv-message'), problem = $('#rv-warning');
-  const show = (el,value) => { el.textContent = value; el.parentElement.hidden = !value; };
-  const warn = value => show(problem,value);
-  const soundStatus = value => { $('#rv-audio').textContent=value; $('#rv-audio').hidden=!value; };
-  for (const el of [message,problem]) el.nextElementSibling.onclick = () => show(el,'');
+  const warning = $('#rv-warning');
+  function warn(text) {
+    warning.textContent = text;
+    warning.parentElement.hidden = !text;
+  }
+  warning.nextElementSibling.onclick = () => warn('');
   function card(symbol) {
     const c = read().cards[symbol];
     const {period,lock} = rows(true).find(r=>r.symbol===symbol);
@@ -3086,98 +3037,17 @@ function mountReview({storage,read,save,current,blocker,host,cards,rows,escape})
     return `<section class="rv-card" aria-label="${symbol} 关注设置" data-period="${period}">
       <div class="rv-line"><div role="group" class="rv-seg" aria-label="${symbol} 关注状态">
       <button type="button" data-rv="high" aria-pressed="${focus}">重点关注</button>
-      <button type="button" data-rv="low" aria-pressed="${!focus}" ${lock?'disabled':''}>低关注</button></div>
-      <div class="rv-next"><b>${period}M</b> 下次复核 <time data-rv-time="${period}">${time(nextBoundary(period))}</time></div></div>
+      <button type="button" data-rv="low" aria-pressed="${!focus}" ${lock?'disabled':''}>低关注</button></div></div>
       <button class="rv-edit" type="button" data-rv="edit"><span>${focus?'关注原因':'转重点条件'}</span><strong>${escape([c.level,note].filter(Boolean).join(' · ') || '填写关键价位或条件')}</strong><span>编辑</span></button>
       <div class="rv-lock"><label><input type="checkbox" data-rv-pending ${c.pending?'checked':''}> 有待成交入场挂单</label>
       <span>${lock ? escape(lock)+' · 锁定重点' : '人工登记'}</span></div></section>`;
   }
-  function paint(now) {
-    const p = read(), list = rows();
-    const on = p.enabled;
-    $('#rv-clock').textContent = clockLabel(now);
-    for (const el of cards.querySelectorAll('[data-rv-time]')) el.textContent=time(nextBoundary(Number(el.dataset.rvTime),now));
-    $('#rv-on').setAttribute('aria-checked',String(on));
-    $('#rv-on').textContent=on?'开启':'关闭';
-    $('#rv-sound').setAttribute('aria-pressed',String(p.sound));
-    $('#rv-sound').textContent=!p.sound?'静音':on && !audio.audioUnlocked?'切至静音':'声音开';
-    $('#rv-test').textContent=on && p.sound && !audio.audioUnlocked ? '启用声音并试听' : '试听';
-    const first = model.next(list,now);
-    const blocked = on && (!current() ? '本页已停报，请核对存档并刷新。' : blocker());
-    $('#rv-state').textContent = blocked ? blocked : !on?'仅显示时间，复核提醒未开启':!list.length?'无可见品种':time(first)+' · '+model.due(list,first).names.join('、')+
-      (on && p.sound && !audio.audioUnlocked?' · 声音待启用，请点击页面':'');
-  }
-  async function unlock(test=false) {
-    const result = await audio.unlock();
-    if (!result.ok) { soundStatus(result.reason); return; }
-    soundStatus('');
-    if (test) {
-      const sample = await audio.preview({voiceEnabled:false});
-      soundStatus(sample.sound.ok?'试听完成，定时声音设置未改变。':sample.sound.reason);
-    }
-    paint(Date.now());
-  }
-  async function deliver(event) {
-    show(message,time(event.at)+'  '+event.text);
-    if (!read().sound) return;
-    if (!audio.audioUnlocked && audio.context && audio.context.state !== 'closed') await unlock();
-    if (!audio.audioUnlocked) { soundStatus('本次仅显示提示，请点击「启用声音并试听」。'); return; }
-    const allowed = () => pageActive && current() && !blocker() && read().enabled && read().sound && audio.audioUnlocked &&
-      Date.now() >= event.at && Date.now()-event.at <= 3000;
-    try {
-      await model.once({locks:navigator.locks,storage,at:event.at,allowed,play:async()=>{
-        const output = await audio.announce('main',event.at,0,{voiceEnabled:false,notifyEnabled:false},clockLabel,allowed);
-        if (!output.sound.ok) soundStatus(output.sound.reason);
-        else soundStatus('');
-        return output.sound.ok;
-      }});
-    } catch (err) { soundStatus('声音未能确认，请人工复核。'+err.message); }
-  }
-  function tick() {
-    clearTimeout(timeout);
-    const now = Date.now(), p=read(), list=rows();
-    if (now < previous || (active && now-previous > 15000)) {
-      if (active) warn('系统时钟变化或页面曾中断，可能漏报。请人工复核，已重新对时。');
-      if (now < previous) target=null;
-    }
-    previous=now;
-    active = p.enabled && list.length>0 && current() && !blocker();
-    if (active) {
-      const step = model.advance(list,target,now);
-      target=step.next;
-      if (step.stale) {
-        show(message,'');
-        warn('复核提醒延迟超过 3 秒，已跳过过期报时。请人工核对 '+list.map(r=>r.symbol).join('、')+' 的偏见及权限。');
-      }
-      if (step.event) void deliver(step.event);
-    } else {
-      target=null; show(message,'');
-    }
-    paint(now);
-    timeout=setTimeout(tick,Math.max(1,Math.min(1000-now%1000,target===null?1000:target-now)));
-  }
-  function refresh() {
-    if (!read().enabled || !read().sound || !current() || blocker()) {
-      if (audio.context && active) audio.stop();
-      soundStatus('');
-    }
-    tick();
-  }
   function change(fn) {
     const next=structuredClone(read());
     fn(next);
-    if (!save(model.validate(next))) { warn('本次修改未保存，请检查上方存档提示并重新核对。'); return false; }
+    if (!save(reviewModel.validate(next))) { warn('本次修改未保存，请检查上方存档提示并重新核对。'); return false; }
     return true;
   }
-  $('#rv-on').onclick=()=>{
-    if (!read().enabled && blocker()) { warn(blocker()); return; }
-    warn('');
-    if (change(p=>{p.enabled=!p.enabled;}) && read().enabled && read().sound) void unlock();
-  };
-  $('#rv-sound').onclick=()=>{
-    if (change(p=>{p.sound=!p.sound;}) && read().sound) void unlock();
-  };
-  $('#rv-test').onclick=()=>{ if (blocker()) warn(blocker()); else void unlock(true); };
   const editor=$('#rv-dialog'), form=editor.querySelector('form');
   cards.addEventListener('click',e=>{
     const b=e.target.closest('button[data-rv]');
@@ -3206,21 +3076,7 @@ function mountReview({storage,read,save,current,blocker,host,cards,rows,escape})
   };
   editor.onclose=()=>{ $('#rv-form-error').hidden=true; };
   $('#rv-cancel').onclick=()=>editor.close();
-  document.addEventListener('visibilitychange',()=>{
-    if (document.hidden) hiddenAt=Date.now();
-    else {
-      if (hiddenAt!==null && read().enabled) warn('已从后台返回，浏览器可能限制报时。请检查最近的复核时点。');
-      hiddenAt=null;
-    }
-    tick();
-  });
-  window.addEventListener('pageshow',e=>{pageActive=true;if(e.persisted && read().enabled) warn('页面已恢复，请核对最近的复核时点。');tick();});
-  window.addEventListener('pagehide',()=>{pageActive=false;clearTimeout(timeout);if(audio.context) audio.stop();});
-  function resume() {
-    if (read().enabled && read().sound && !audio.audioUnlocked && current() && !blocker()) void unlock();
-  }
-  window.addEventListener('focus',()=>{ if (audio.context) resume(); });
-  return {card,refresh,resume};
+  return { card };
 }
 
 
@@ -7403,8 +7259,8 @@ const pagesBiasHost = appLocation?.protocol === 'https:' && appLocation.hostname
 const candidateMode = document.body?.dataset?.bias121 === 'v121' && (localBiasHost || pagesBiasHost);
 const candidateSymbol = symbol => candidateMode && bias121.symbols.includes(symbol);
 const homeSymbols = candidateMode ? bias121.symbols : reviewModel.symbols;
-const reviewEnabled = document.body?.dataset?.review === 'v01';
-let reviewView = null;
+const attentionEnabled = document.body?.dataset?.attention === 'v01';
+let attentionView = null;
 const blankReview = reviewModel.initial();
 const readReview = () => unified?.sections.review || blankReview;
 function reviewRows(includeHidden = false) {
@@ -7426,18 +7282,6 @@ function saveReview(review) {
     renderAll(); return true;
   } catch(error) { saveError=error.code || 'StorageUnavailable'; storageStatus(); return false; }
 }
-
-// Preserve the existing clock and its saved settings. Only one timer can own output.
-function reviewBlocker() {
-  if (nativeChimeDevMode) return '请先在自然周期报时中切回浏览器模式，再启用复核提醒。';
-  if (chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy) return '报时方式正在变化，请刷新后检查。';
-  try {
-    const intent = JSON.parse(storage.getItem(CHIME_RUN_KEY) || 'null');
-    if (intent && intent.intent !== 'paused') return '请先暂停自然周期报时，再开启复核提醒。';
-  } catch { return '无法确认自然周期报时状态，复核提醒已暂停。'; }
-  return '';
-}
-const reviewOwnsClock = () => Boolean(reviewView && readReview().enabled && !reviewBlocker());
 
 try { storage = globalThis.localStorage; } catch (_) { storage = null; }
 const chimeExecutionPreference = candidateMode && localBiasHost ? {mode:'browser'} :
@@ -7592,15 +7436,15 @@ function candidateCard(symbol) {
 function renderCard(symbol) {
   const candidate=candidateCard(symbol);
   return captureUi.renderCard(state, symbol, { collapsed: collapsedCards.has(symbol), stopEditors,
-    review:reviewView?.card(symbol), candidate,
+    review:attentionView?.card(symbol), candidate,
     plans:unified?.sections.dailyBias?.cards[symbol] ?? intradayV6.createBiasBoard(state.cards).cards[symbol] });
 }
 function renderCommodityDashboard() {
-  const hiddenSymbols = commodityPreferences.hiddenSymbols.filter(s=>!reviewEnabled || !reviewRows(true).find(r=>r.symbol===s).lock);
+  const hiddenSymbols = commodityPreferences.hiddenSymbols.filter(s=>!attentionEnabled || !reviewRows(true).find(r=>r.symbol===s).lock);
   const expanded = hiddenSymbols.length > 0 && commodityPreferences.managerExpanded;
   const managerLabel = expanded ? '收起隐藏商品列表' : '展开隐藏商品列表';
-  const hiddenRows = expanded ? `<div class="commodity-dashboard-list">${hiddenSymbols.map(symbol => `<div class="commodity-dashboard-row"><strong>${symbol}</strong><span>已隐藏，暂停复核提醒</span><button type="button" data-action="restore-card" data-symbol="${symbol}">恢复显示</button></div>`).join('')}</div>` : '';
-  commodityDashboardEl.innerHTML = `<div class="commodity-dashboard-summary"><h2 id="commodity-dashboard-title">商品看板</h2><div class="commodity-dashboard-actions"><span>已隐藏商品 ${hiddenSymbols.length}${reviewEnabled && hiddenSymbols.length ? ' · '+hiddenSymbols.join(' / ') : ''}</span>${hiddenSymbols.length ? `<button type="button" data-action="toggle-commodity-manager" aria-expanded="${expanded}" aria-controls="hidden-commodities" aria-label="${managerLabel}">${expanded ? '收起' : '展开'}</button>` : ''}</div></div>`;
+  const hiddenRows = expanded ? `<div class="commodity-dashboard-list">${hiddenSymbols.map(symbol => `<div class="commodity-dashboard-row"><strong>${symbol}</strong><span>已隐藏</span><button type="button" data-action="restore-card" data-symbol="${symbol}">恢复显示</button></div>`).join('')}</div>` : '';
+  commodityDashboardEl.innerHTML = `<div class="commodity-dashboard-summary"><h2 id="commodity-dashboard-title">商品看板</h2><div class="commodity-dashboard-actions"><span>已隐藏商品 ${hiddenSymbols.length}${attentionEnabled && hiddenSymbols.length ? ' · '+hiddenSymbols.join(' / ') : ''}</span>${hiddenSymbols.length ? `<button type="button" data-action="toggle-commodity-manager" aria-expanded="${expanded}" aria-controls="hidden-commodities" aria-label="${managerLabel}">${expanded ? '收起' : '展开'}</button>` : ''}</div></div>`;
   hiddenCommoditiesEl.hidden = !expanded;
   hiddenCommoditiesEl.innerHTML = expanded ? `<h3 id="hidden-commodities-title">已隐藏的商品（${hiddenSymbols.length}）</h3>${hiddenRows}` : '';
 }
@@ -7614,13 +7458,7 @@ function renderChime() {
   const chime = unified?.sections?.chime; if (!chime || !chimeView) return;
   const enabledSlots = chime.slots.filter(slot => slot.enabled).length;
   const eligibleSlots = chime.slots.filter(slot => slot.enabled && !slot.paused).length;
-  const exclusive = reviewOwnsClock();
-  if (reviewEnabled) {
-    document.querySelector('#home-top-region').hidden = exclusive;
-    document.querySelector('#review-exclusive').hidden = !exclusive;
-    document.querySelector('#review-host').inert = writeLocked() || corruption;
-  }
-  chimeView.render(chime, { ...(chimeExecution?.getStatus() || chimeCoordinator?.getStatus() || {}), modeSwitch: chimeModeSwitch?.getStatus(), preferenceInvalid: chimeExecutionPreference.invalid, enabledSlots, eligibleSlots }, { locked: exclusive || writeLocked() || corruption || chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy, clockText: clockLabel(now()), messageText: chimeStatusMessage });
+  chimeView.render(chime, { ...(chimeExecution?.getStatus() || chimeCoordinator?.getStatus() || {}), modeSwitch: chimeModeSwitch?.getStatus(), preferenceInvalid: chimeExecutionPreference.invalid, enabledSlots, eligibleSlots }, { locked: writeLocked() || corruption || chimeModeChangedExternally || chimeModeSwitch?.getStatus().busy, clockText: clockLabel(now()), messageText: chimeStatusMessage });
 }
 function persistChime(next, changedSlotId = null) {
   if (!unified || writeLocked() || corruption) return false;
@@ -7631,7 +7469,7 @@ function persistChime(next, changedSlotId = null) {
     chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); renderChime(); return false; }
 }
-function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = reviewEnabled ? reviewRows().map(r=>r.symbol) : visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); reviewView?.refresh(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
+function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = attentionEnabled ? reviewRows().map(r=>r.symbol) : visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
 function openConfirmation(action, title, message, confirm, warning = '') {
   if (pending) return;
   pending = { ...action, revision: state.revision, storageRaw: lastRaw }; document.querySelector('#dialog-title').textContent = title; document.querySelector('#dialog-message').textContent = message; document.querySelector('#dialog-confirm').textContent = confirm; document.querySelector('#dialog-confirm').disabled = writeLocked() && action.kind !== 'ignore-legacy-chime';
@@ -7715,7 +7553,7 @@ function handleAction(button) {
     expectationPanel?.open(opportunityId, action === 'expectation-update' ? 'update' : action === 'expectation-history' ? 'history' : 'entry', button); return;
   }
   if (action === 'hide-card') {
-    if (reviewEnabled && reviewRows(true).find(r=>r.symbol===symbol).lock) return;
+    if (attentionEnabled && reviewRows(true).find(r=>r.symbol===symbol).lock) return;
     commodityPreferences = setCommodityManagerExpanded(setCommodityHidden(commodityPreferences, symbol, true, ORDER), true, ORDER); saveCommodityPreferences(storage, commodityPreferences, ORDER); renderAll();
     commodityDashboardEl.querySelector('[data-action="toggle-commodity-manager"]')?.focus({ preventScroll: true }); announce(`${symbol} 已隐藏；状态与记录保持不变`); return;
   }
@@ -7806,12 +7644,11 @@ function attachAudioStateListener() {
 }
 async function resumeActiveClock(event) {
   if (document.hidden || event.isTrusted === false) return;
-  if (event.target?.closest?.('[data-chime-action], #rv-on, #rv-test, #rv-sound')) return;
-  if (reviewOwnsClock()) { reviewView.resume(); return; }
+  if (event.target?.closest?.('[data-chime-action]')) return;
   if (!chimeOutput || chimeOutput.audioUnlocked || chimeCoordinator.getStatus().runIntent !== 'running' || !chimeDataCurrent()) return;
   const result = await chimeOutput.unlock();
   attachAudioStateListener();
-  if (chimeCoordinator.getStatus().runIntent !== 'running' || reviewOwnsClock() || !chimeDataCurrent()) return;
+  if (chimeCoordinator.getStatus().runIntent !== 'running' || !chimeDataCurrent()) return;
   chimeStatusMessage = result.ok ? '' : result.reason;
   chimeCoordinator.setAudioUnlocked(chimeOutput.audioUnlocked);
 }
@@ -7824,7 +7661,7 @@ async function startChime() {
   chimeCoordinator.setAudioUnlocked(unlocked.ok && chimeOutput.audioUnlocked);
   if (!unlocked.ok) { chimeStatusMessage = unlocked.reason; renderChime(); announce(unlocked.reason); return; }
   const permission = await chimeOutput.requestNotificationPermission(readChimeForOutput());
-  if (reviewOwnsClock() || !chimeDataCurrent()) return;
+  if (!chimeDataCurrent()) return;
   const result = await chimeCoordinator.start();
   chimeStatusMessage = result.ok ? (permission.message || '') : result.message;
   if (result.ok) announce(permission.message || '自然周期报时已启动'); else announce(result.message);
@@ -7896,7 +7733,7 @@ chimeExecution = createChimeExecutionBackend({
     chimeOutput = createOutputAdapter();
     let hadChimeLeadership = false;
     chimeCoordinator = createCoordinator({
-      isDataCurrent: () => !reviewOwnsClock() && chimeDataCurrent(),
+      isDataCurrent: chimeDataCurrent,
       isAudioUnlocked: () => chimeOutput.audioUnlocked,
       onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
     });
@@ -7945,15 +7782,13 @@ chimeView = initChimeView({
   onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); },
   onPreview: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
 });
-if (reviewEnabled) {
-  reviewView=mountReview({storage,read:readReview,save:saveReview,current:chimeDataCurrent,blocker:reviewBlocker,
-    host:document.querySelector('#review-host'),cards:cardsEl,rows:reviewRows,escape:escapeHtml});
-  window.addEventListener('storage',event=>{
+if (attentionEnabled) {
+  attentionView = mountAttention({ read: readReview, save: saveReview, current: chimeDataCurrent,
+    cards: cardsEl, rows: reviewRows, escape: escapeHtml });
+  window.addEventListener('storage', event => {
     if (event.key === COMMODITY_PREFERENCES_KEY) {
-      commodityPreferences=loadCommodityPreferences(storage,ORDER); renderAll();
-    }
-    if ([UNIFIED_KEY,CHIME_RUN_KEY,CHIME_EXECUTION_MODE_KEY].includes(event.key)) {
-      reviewView.refresh(); renderChime();
+      commodityPreferences = loadCommodityPreferences(storage, ORDER);
+      renderAll();
     }
   });
 }

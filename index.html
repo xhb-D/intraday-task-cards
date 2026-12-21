@@ -6,17 +6,17 @@
   <meta name="description" content="GC、CL、ES 独立任务卡；只在本地保存，手动记录，不读取行情或发送订单。">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file:; style-src 'self' file:; img-src data:; font-src 'none'; connect-src https://127.0.0.1:17839 https://localhost:17839; form-action 'none'; base-uri 'none'">
   <title>日内交易状态卡 · GC / CL / ES · V6</title>
-  <script src="appearance-bootstrap.js?v=bias-20261221-v121-chime-controls"></script>
-  <link rel="stylesheet" href="styles.css?v=bias-20261221-v121-chime-controls">
-  <link rel="stylesheet" href="banner.css?v=bias-20261221-v121-chime-controls">
-  <link rel="stylesheet" href="refinement.css?v=bias-20261221-v121-chime-controls">
-  <link rel="stylesheet" href="risk-dashboard.css?v=bias-20261221-v121-chime-controls">
-  <link rel="stylesheet" href="appearance.css?v=bias-20261221-v121-chime-controls">
-  <link rel="stylesheet" href="natural-chime.css?v=bias-20261221-v121-chime-controls">
-  <link rel="stylesheet" href="exit-research.css?v=bias-20261221-v121-chime-controls">
-  <link rel="stylesheet" href="bias121.css?v=bias-20261221-v121-chime-controls">
+  <script src="appearance-bootstrap.js?v=bias-20261221-v121-natural-chime"></script>
+  <link rel="stylesheet" href="styles.css?v=bias-20261221-v121-natural-chime">
+  <link rel="stylesheet" href="banner.css?v=bias-20261221-v121-natural-chime">
+  <link rel="stylesheet" href="refinement.css?v=bias-20261221-v121-natural-chime">
+  <link rel="stylesheet" href="risk-dashboard.css?v=bias-20261221-v121-natural-chime">
+  <link rel="stylesheet" href="appearance.css?v=bias-20261221-v121-natural-chime">
+  <link rel="stylesheet" href="natural-chime.css?v=bias-20261221-v121-natural-chime">
+  <link rel="stylesheet" href="exit-research.css?v=bias-20261221-v121-natural-chime">
+  <link rel="stylesheet" href="bias121.css?v=bias-20261221-v121-natural-chime">
 </head>
-<body data-review="v01" data-bias121="v121">
+<body data-attention="v01" data-bias121="v121">
   <main class="shell">
     <header class="page-head">
       <div><h1><a class="home-title-link" href="#/home" aria-label="返回日内交易状态卡">统一交易控制中心</a></h1><p class="subtitle" id="bias-legacy-subtitle">GC / CL / ES · Daily Bias V1.1<span id="bias-preview-label" hidden> · 本地测试数据</span></p><p class="subtitle b121-version" id="bias121-banner" hidden>CL / GC / ES · Daily Bias V1.2.1 <span id="bias121-preview-label">本地模拟</span></p><p id="restore-note" class="restore-note" hidden></p></div>
@@ -27,10 +27,9 @@
     </header>
     <div id="storage-banner" class="banner" hidden><span id="storage-message"></span><button id="storage-retry" type="button" hidden>重试保存</button><button id="start-fresh" type="button" hidden>开始空白工作区</button><button id="ignore-legacy-chime" type="button" hidden>忽略旧报时设置并使用默认值继续</button></div>
     <p id="error-banner" class="banner error" role="alert" hidden></p>
-    <div class="rv-alert" role="alert" hidden><strong id="rv-message"></strong><button type="button">知道了</button></div>
     <div class="rv-alert rv-warn" role="status" hidden><span id="rv-warning"></span><button type="button">关闭提示</button></div>
     <noscript><p class="banner error">请在启用 JavaScript 的浏览器中打开。本工具不读取行情、不下单。</p></noscript>
-    <section data-route-view="home"><div id="review-host"></div><div id="home-top-region" class="home-top-region"><div id="chime-summary-host"></div></div>
+    <section data-route-view="home"><div id="home-top-region" class="home-top-region"><div id="chime-summary-host"></div></div>
     <section id="commodity-dashboard" class="commodity-dashboard" aria-labelledby="commodity-dashboard-title"></section>
     <section id="cards" class="cards" aria-label="GC、CL、ES 独立任务卡"></section>
     <section id="hidden-commodities" class="hidden-commodities" aria-labelledby="hidden-commodities-title" hidden></section>
@@ -38,7 +37,7 @@
     <div id="risk-dashboard-host"></div></section>
     <section data-route-view="history" hidden><a class="module-return" href="#/home">← 返回日内交易状态卡</a><section class="history archive-module"><h2>历史档案 <small id="history-count">0 条 · 已结束档案</small></h2><p>全部已结束交易与取消／失效机会保留在原记录中。默认只读；复盘补写与更正仍单独标记。</p><label class="archive-search">查询档案 <input id="archive-query" type="search" placeholder="品种、Setup、交易 ID 或人工记录"></label><p id="history-empty">未找到已结束记录。</p><div class="history-body"><table id="history-table" hidden><thead><tr><th>登记时间 / ID</th><th>品种 / 方向</th><th>原始 Setup / 人工管理</th><th>结束事实</th><th>查看</th></tr></thead><tbody id="history-body"></tbody></table></div></section></section>
     <section data-route-view="exit-research" hidden><a class="module-return" href="#/home">← 返回日内交易状态卡</a><div id="exit-research-host"></div></section>
-    <section data-route-view="chime" hidden><a class="module-return" href="#/home">← 返回日内交易状态卡</a><p id="review-exclusive" hidden>复核提醒使用独立周期。请先在首页关闭复核提醒，再操作自然周期报时。</p><div id="chime-settings-host"></div></section>
+    <section data-route-view="chime" hidden><a class="module-return" href="#/home">← 返回日内交易状态卡</a><div id="chime-settings-host"></div></section>
     <section data-route-view="risk" hidden><div id="risk-full-host"><header class="risk-full-head"><a href="#/home">← 返回日内交易状态卡</a><h2>Trading Risk Manager</h2></header><div id="risk-manager-host"></div></div></section>
     <section data-route-view="error" class="route-error" hidden aria-labelledby="route-error-title"><h2 id="route-error-title" data-route-error-heading tabindex="-1">找不到页面</h2><p data-route-error></p><a href="#/home" class="link route-error-home">返回日内交易状态卡</a></section>
   </main>
@@ -56,6 +55,6 @@
   <dialog id="bias-dialog" class="dialog" aria-labelledby="db-dialog-title"><h2 id="db-dialog-title"></h2><div class="db-body"></div><form method="dialog" class="dialog-actions"><button>关闭</button></form></dialog>
   <dialog id="data-dialog" class="dialog data-dialog"><h2>导出与本地备份</h2><p>完整备份包含状态卡、关注和复核设置、风险管理器、报时设置和外观偏好；仅接受当前统一格式或风险管理器备份。</p><div class="data-grid"><button id="export-today" type="button"><b>今日 Markdown</b><span>今日及未结束的已登记机会</span></button><button id="export-all" type="button"><b>全部 Markdown</b><span>全部仍保留的机会记录</span></button><button id="export-json" type="button"><b>完整备份 JSON</b><span>保存状态卡、风险管理器、报时设置和外观</span></button><button id="export-risk-json" type="button"><b>风险管理器 JSON</b><span>仅导出账户与风险记录</span></button><button id="import-json" type="button"><b>导入 JSON 备份</b><span>预览影响范围后确认；8 MB 上限</span></button></div><button type="button" id="legacy-compat-export" hidden class="link">导出 V1.1 兼容副本</button><button type="button" id="reset-bias-demo" hidden class="link">恢复演示方案</button><button id="export-raw" class="link raw-export" type="button" hidden>导出原始统一存档（用于排查异常）</button><button id="export-chime-raw" class="link raw-export" type="button" hidden>导出原始旧报时设置（用于排查异常）</button><input id="import-file" type="file" accept=".json,application/json" hidden><p id="data-feedback" class="feedback" role="status"></p><p class="caution">不支持旧版独立日内状态卡备份。恢复完成后，请对照真实交易平台核对当前任务与持仓。</p><div class="dialog-actions"><button id="data-close" type="button">关闭</button></div></dialog>
   <div id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script src="dist/app.bundle.js?v=bias-20261221-v121-chime-controls"></script>
+  <script src="dist/app.bundle.js?v=bias-20261221-v121-natural-chime"></script>
 </body>
 </html>
