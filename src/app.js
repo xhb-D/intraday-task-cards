@@ -608,7 +608,9 @@ chimeView = initChimeView({
   onSlotChange: (slotId, next) => persistChime(next, slotId),
   onPreferenceChange: (_key, next) => persistChime(next),
   mode: chimeExecution.mode, browserOnly:candidateMode && !retireNativeChime, retireNative:retireNativeChime,
-  onModeChange: next => { if (!candidateMode || (retireNativeChime && next==='browser')) void chimeModeSwitch.switchMode(next); },
+  onModeChange: next => {
+    if (!chimeModeChangedExternally && (!candidateMode || (retireNativeChime && next === 'browser'))) void chimeModeSwitch.switchMode(next);
+  },
   getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
   onStart: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); },
   onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); },

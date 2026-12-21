@@ -8,7 +8,7 @@ import { createNativeHelperBackend } from '../src/natural-chime/native-backend.j
 import { createChimeExecutionBackend, isNativeChimeDevMode } from '../src/natural-chime/execution-backend.js';
 import { initChimeView } from '../src/natural-chime/view.js';
 import { defaultChime } from '../src/natural-chime/model.js';
-import { makeUnified, UNIFIED_KEY } from '../src/capture-unified.js';
+import { makeUnified, UNIFIED_KEY, withBiasBoard } from '../src/capture-unified.js';
 import { makeEnvelope } from '../src/capture-persistence.js';
 import { intradayV6 } from '../src/intraday-v6/index.js';
 const fixture=JSON.parse(readFileSync(new URL('../test-support/chime/native-hash.json',import.meta.url)));
@@ -81,19 +81,25 @@ function find(root, predicate) {
 
 
 for(const state of ['CONNECTED','DISCONNECTED','VERSION_MISMATCH','ERROR'])test(`Phase3C DOM ${state} controls and personal notification disabled`,()=>{const prior=globalThis.document,speech=globalThis.speechSynthesis;globalThis.document={createElement:t=>new FakeElement(t)};globalThis.speechSynthesis={getVoices(){throw new Error('Native must not read browser voices')}};try{const home=new FakeElement(),settings=new FakeElement();const view=initChimeView({summaryHost:home,settingsHost:settings,mode:'native',getVoices:()=>[{voiceURI:'native-cn',name:'婷婷',lang:'zh-CN'}]});const c={...defaultChime(),notifyEnabled:true,selectedVoiceURI:'browser-old'};view.render(c,{connectionState:state,runtimeState:state==='CONNECTED'?'RUNNING':'UNKNOWN',configState:'MISMATCH',capabilities:caps});assert.match(home.textContent,new RegExp({CONNECTED:'已连接',DISCONNECTED:'未连接',VERSION_MISMATCH:'版本不兼容',ERROR:'异常'}[state]));assert.match(home.textContent,/不使用系统通知/);assert.doesNotMatch(home.textContent,/等待.*签名/);assert.equal(find(home,e=>e.dataset.chimePreference==='notifyEnabled').disabled,true);assert.match(home.textContent,/中文默认声音/);assert.equal(find(home,e=>e.dataset.chimeAction==='start').disabled,state!=='CONNECTED');assert.equal(find(home,e=>e.dataset.chimePreference==='notifyEnabled').checked,true);assert.equal(c.selectedVoiceURI,'browser-old');assert.ok(find(home,e=>e.tagName==='option'&&e.value==='native-cn'));assert.match(home.textContent,/配置未同步/)}finally{globalThis.document=prior;globalThis.speechSynthesis=speech}});
-function bundleHarness(native=true,{quota=false,modePreference=null}={}){
- const canonical=makeUnified(makeEnvelope(intradayV6.createWorkspace(0),Date.now()));canonical.sections.chime=structuredClone(fixture[0].chime);
+function bundleHarness(native=true,{quota=false,modePreference=null,published=false}={}){
+ const base=makeUnified(makeEnvelope(intradayV6.createWorkspace(0),Date.now()));
+ const canonical=published?withBiasBoard(base):base;
+ canonical.sections.chime=structuredClone(fixture[0].chime);
  const data=new Map([[UNIFIED_KEY,JSON.stringify(canonical)]]),writes=[],elements=new Map(),listeners=new Map(),intervals=[],api=server();
  if(modePreference)data.set('trading-control-center:natural-chime:execution-mode:v1',JSON.stringify(modePreference));
  const storage={getItem:k=>data.get(k)??null,setItem(k,v){writes.push(k);if(quota)throw new Error('quota');data.set(k,String(v))},removeItem:k=>data.delete(k)};
  const element=()=>{const e=new FakeElement();e.innerHTML='';e.inert=false;e.querySelector=()=>element();e.querySelectorAll=()=>[];e.add=child=>e.children.push(child);e.focus=()=>{};e.showModal=()=>{};e.close=()=>{};e.classList.toggle=()=>{};return e};
  const document={visibilityState:'visible',querySelector(s){if(!elements.has(s))elements.set(s,element());return elements.get(s)},getElementById(id){return this.querySelector('#'+id)},querySelectorAll:()=>[],createElement:element,addEventListener(){},documentElement:element()};
  const engines={scheduler:0,coordinator:0,output:0,audio:0,speech:0,notification:0};
- const context={document,localStorage:storage,location:{href:'http://127.0.0.1:17841/',replace(url){context.reloadURL=url},reload(){context.reloadURL=context.location.href},search:native?'?nativeChime=1':'',hash:'#/home'},window:{addEventListener(t,fn){listeners.set(t,[...(listeners.get(t)||[]),fn])}},console:{error(){}},setInterval(fn,ms){intervals.push({fn,ms});return 1},clearInterval(){},setTimeout,clearTimeout,Option:function(t,v){return {text:t,value:v}},Blob,URL,URLSearchParams,TextEncoder,Intl,Date,AbortController,crypto:webcrypto,fetch:api.fetch,__engines:engines,AudioContext:function(){engines.audio++},speechSynthesis:{getVoices(){engines.speech++;return []},speak(){engines.speech++},addEventListener(){engines.speech++}},Notification:function(){engines.notification++}};
+ const location = published
+   ? new URL('https://xhb-d.github.io/intraday-task-cards/#/home')
+   : new URL('http://127.0.0.1:17841/');
+ if (published) document.body = { dataset: { bias121: 'v121' }, classList: { add() {} } };
+ const context={document,localStorage:storage,location:{href:location.href,hostname:location.hostname,protocol:location.protocol,pathname:location.pathname,replace(url){context.reloadURL=url},reload(){context.reloadURL=context.location.href},search:native?'?nativeChime=1':'',hash:'#/home'},window:{addEventListener(t,fn){listeners.set(t,[...(listeners.get(t)||[]),fn])}},console:{error(){}},setInterval(fn,ms){intervals.push({fn,ms});return 1},clearInterval(){},setTimeout,clearTimeout,Option:function(t,v){return {text:t,value:v}},Blob,URL,URLSearchParams,TextEncoder,Intl,Date,AbortController,crypto:webcrypto,fetch:api.fetch,__engines:engines,AudioContext:function(){engines.audio++},speechSynthesis:{getVoices(){engines.speech++;return []},speak(){engines.speech++},addEventListener(){engines.speech++}},Notification:function(){engines.notification++}};
  let bundle=readFileSync(new URL('../dist/app.bundle.js',import.meta.url),'utf8');
  for(const [name,key]of [['createScheduler','scheduler'],['createCoordinator','coordinator'],['createOutputAdapter','output']])bundle=bundle.replace(new RegExp(`(function ${name}\\([^]*?\\) \\{)`),`$1 __engines.${key}++;`);
  vm.runInNewContext('function structuredClone(v){return JSON.parse(JSON.stringify(v));}\n'+bundle,context);
- return {api,engines,writes,data,document,listeners,home:document.querySelector('#chime-summary-host'),settings:document.querySelector('#chime-settings-host'),async flush(){for(let i=0;i<20;i++)await new Promise(r=>setTimeout(r,10))}};
+ return {api,engines,writes,data,document,listeners,get reloadURL(){return context.reloadURL},home:document.querySelector('#chime-summary-host'),settings:document.querySelector('#chime-settings-host'),async flush(){for(let i=0;i<20;i++)await new Promise(r=>setTimeout(r,10))}};
 }
 test('Phase3C actual bundled app Native path creates zero browser engines and no browser output',async()=>{const h=bundleHarness();await h.flush();assert.match(h.home.textContent,/已连接/);assert.deepEqual(h.engines,{scheduler:0,coordinator:0,output:0,audio:0,speech:0,notification:0});find(h.home,e=>e.dataset.chimeAction==='start').click();await h.flush();assert.match(h.home.textContent,/报时中.*配置已同步/);assert.equal(h.api.calls.filter(c=>c.path==='/start').length,1);assert.equal(h.writes.some(k=>/natural-chime:(run|lease)/.test(k)),false);h.api.fail('offline');for(const fn of h.listeners.get('focus'))fn();await h.flush();assert.match(h.home.textContent,/未连接.*状态未知/);assert.deepEqual(h.engines,{scheduler:0,coordinator:0,output:0,audio:0,speech:0,notification:0})});
 test('Phase3C actual bundled app Browser path retains all three engines without Helper requests',async()=>{const h=bundleHarness(false);await h.flush();assert.equal(h.engines.scheduler,1);assert.equal(h.engines.coordinator,1);assert.equal(h.engines.output,1);assert.equal(h.api.calls.length,0)});
@@ -118,3 +124,35 @@ test('Phase4 compiled Browser to Native really reloads same URL and never starts
 
 test('Phase4P compiled Native disabled notify keeps true canonical field and constructs zero Browser Notification',async()=>{const h=bundleHarness(true);await h.flush();const before=h.data.get(UNIFIED_KEY);const checkbox=find(h.home,e=>e.dataset.chimePreference==='notifyEnabled');assert.equal(checkbox.disabled,true);checkbox.checked=false;checkbox.change();await h.flush();assert.equal(h.data.get(UNIFIED_KEY),before);assert.equal(h.engines.notification,0);assert.match(h.home.textContent,/不使用系统通知/);assert.doesNotMatch(h.home.textContent,/等待.*签名/)});
 test('Phase4P Browser notification preference remains enabled and editable',async()=>{const h=bundleHarness(false);await h.flush();const checkbox=find(h.home,e=>e.dataset.chimePreference==='notifyEnabled');assert.equal(checkbox.disabled,false);assert.match(h.home.textContent,/浏览器系统通知/);const before=JSON.parse(h.data.get(UNIFIED_KEY));checkbox.checked=!before.sections.chime.notifyEnabled;checkbox.change();await h.flush();const after=JSON.parse(h.data.get(UNIFIED_KEY));assert.equal(after.sections.chime.notifyEnabled,!before.sections.chime.notifyEnabled);assert.deepEqual(after.sections.intraday,before.sections.intraday)});
+
+for (const offline of [false, true]) {
+  test(`Published v1.2.1 helper switch ${offline ? 'blocks if pause cannot be confirmed' : 'pauses before switching to browser chimes'}`, async () => {
+    const modeKey = 'trading-control-center:natural-chime:execution-mode:v1';
+    const legacy = { version: 1, mode: 'native', startRequired: true };
+    const h = bundleHarness(false, { modePreference: legacy, published: true });
+    h.api.state = { ...h.api.state, snapshotState: 'VALID', appliedConfigHash: '0'.repeat(64) };
+    await h.flush();
+    const canonical = h.data.get(UNIFIED_KEY);
+    assert.match(h.home.textContent, /旧后台助手.*已连接.*已暂停/);
+    assert.doesNotMatch(h.home.textContent, /配置未同步|点击开始报时同步/);
+    assert.equal(find(h.home, element => element.dataset.chimeAction === 'start'), null);
+    const button = find(h.home, element => element.dataset.chimeAction === 'switch-browser');
+    assert.equal(button.textContent, '切换到浏览器报时');
+    assert.equal(button.disabled, false);
+
+    if (offline) h.api.fail('offline');
+    h.api.calls.length = 0;
+    button.click();
+    await h.flush();
+    const writes = h.api.calls.filter(call => call.options.method === 'POST');
+    assert.deepEqual(writes.map(call => call.path), offline ? [] : ['/pause']);
+    assert.deepEqual(JSON.parse(h.data.get(modeKey)), offline ? legacy : { ...legacy, mode: 'browser' });
+    assert.equal(h.reloadURL, offline ? undefined : 'https://xhb-d.github.io/intraday-task-cards/#/home');
+    assert.equal(h.data.get(UNIFIED_KEY), canonical);
+    assert.equal(h.engines.scheduler, 0);
+    if (offline) {
+      assert.match(h.home.textContent, /无法确认后台助手已暂停/);
+      assert.equal(button.disabled, false);
+    }
+  });
+}
