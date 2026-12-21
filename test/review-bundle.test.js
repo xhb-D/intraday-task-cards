@@ -7,7 +7,7 @@ function boot(data = new Map(), time='21:23:45', environment={}) {
   let now=0;
   const date=s=>Date.parse('2026-12-10T'+s+'+08:00');
   now=date(time);
-  const handlers=new Map(), nodes=new Map(), errors=[];
+  const handlers=new Map(), nodes=new Map(), errors=[], created=[];
   const add=(type,fn)=>handlers.set(type,[...(handlers.get(type)||[]),fn]);
   const element=()=>({hidden:true,dataset:{},options:[],children:[],attributes:{},parentElement:{},nextElementSibling:{},style:{setProperty(){}},
     classList:{add(){},toggle(){}}, listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)},
@@ -15,7 +15,7 @@ function boot(data = new Map(), time='21:23:45', environment={}) {
     appendChild(c){this.children.push(c);return c},append(...args){this.children.push(...args)},replaceChildren(...args){this.children=args},
     focus(){},showModal(){this.open=true},close(){this.open=false}});
   const $=s=>{if (!nodes.has(s)) nodes.set(s,element());return nodes.get(s)};
-  const document={body:{dataset:{review:'v01'}},querySelector:$,querySelectorAll:()=>[],getElementById:id=>$('#'+id),createElement:element,addEventListener:add};
+  const document={body:{dataset:{review:'v01'}},querySelector:$,querySelectorAll:()=>[],getElementById:id=>$('#'+id),createElement:()=>{const item=element(); created.push(item); return item},addEventListener:add};
   const storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
   const context={document,window:{addEventListener:add},location:{hash:'#/home',hostname:'xhb-d.github.io',search:''},localStorage:storage,console:{error(...args){errors.push(args)}},
     setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},Option:function(){},Blob,URL,URLSearchParams,TextEncoder,Intl,structuredClone,
@@ -25,7 +25,8 @@ function boot(data = new Map(), time='21:23:45', environment={}) {
   const change=(symbol,rv)=>{const el={dataset:{rv},closest:()=>({dataset:{symbol}})};
     for(const fn of $('#cards').listeners.click)fn({detail:1,target:{closest:sel=>sel==='button[data-rv]'?el:null}})};
   const order=(symbol,checked)=>$('#cards').listeners.change.forEach(fn=>fn({target:{matches:()=>true,checked,closest:()=>({dataset:{symbol}})}}));
-  return {data,document,errors,$,change,order,fire,move:t=>{now=date(t);fire('pageshow')},saved:()=>JSON.parse(data.get(key)).sections,html:()=>$('#cards').innerHTML};
+  const clickChime=action=>created.find(item=>item.dataset.chimeAction===action).listeners.click.forEach(fn=>fn());
+  return {data,document,errors,$,change,order,fire,clickChime,move:t=>{now=date(t);fire('pageshow')},saved:()=>JSON.parse(data.get(key)).sections,html:()=>$('#cards').innerHTML};
 }
 test('Release: production starts without demo or forced GC hiding',()=>{
   const data=new Map([['review-v01:trading-control-center:v1','untouched']]);
@@ -89,13 +90,27 @@ function audioHarness() {
   class AudioContext {
     constructor(){this.currentTime=0;this.state='running';contexts.push(this)}
     resume(){this.state='running'}
-    createOscillator(){return {frequency:{},connect(){return this},start(){tones.push(1)},stop(){}}}
+    createOscillator(){return {frequency:{},connect(){return this},start(){tones.push(1)},stop(){this.onended?.()}}}
     createGain(){return {gain:{setValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){return this}}}
   }
   const locks={request:async(name,opts,cb)=>{await Promise.resolve();return cb({name})}};
   return {contexts,tones,environment:{AudioContext,navigator:{locks}}};
 }
 const settleAudio=()=>new Promise(resolve=>setImmediate(resolve));
+test('Release: the browser natural chime can preview, start and pause from the rendered controls',async()=>{
+  const audio=audioHarness();
+  const x=boot(new Map(),'21:24:59',audio.environment);
+  const clock='trading-control-center:natural-chime:run:v1';
+  const raw=x.data.get(key);
+  x.clickChime('preview'); await settleAudio();
+  assert.equal(audio.tones.length,2);
+  assert.equal(x.data.get(clock),undefined);
+  x.clickChime('start'); await settleAudio();
+  assert.equal(JSON.parse(x.data.get(clock)).intent,'running');
+  x.clickChime('pause');
+  assert.equal(JSON.parse(x.data.get(clock)).intent,'paused');
+  assert.equal(x.data.get(key),raw);
+});
 test('Release: review sound re-arms on interaction after reload, handles suspension, mute and a second tab',async()=>{
   const source=boot();
   source.change('CL','high'); source.$('#rv-on').onclick();

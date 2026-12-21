@@ -462,6 +462,11 @@ function handleCommodityDashboardAction(button) {
 }
 function download(text, filename, type) { const url = URL.createObjectURL(new Blob([text], { type })); const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); setTimeout(() => URL.revokeObjectURL(url), 30000); }
 
+function readChimeForOutput() {
+  const chime=unified?.sections?.chime;
+  return candidateMode && chime ? {...chime,notifyEnabled:false} : chime;
+}
+
 function attachAudioStateListener() {
   const context = chimeOutput?.context;
   if (!context || observedAudioContext === context) return;
@@ -559,18 +564,14 @@ load();
 chimeExecution = createChimeExecutionBackend({
   nativeMode: nativeChimeDevMode,
   createBrowser: () => {
-chimeOutput = createOutputAdapter();
-let hadChimeLeadership = false;
-chimeCoordinator = createCoordinator({
-  isDataCurrent: () => !reviewOwnsClock() && chimeDataCurrent(),
-  isAudioUnlocked: () => chimeOutput.audioUnlocked,
-  onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
-});
-function readChimeForOutput() {
-  const chime=unified?.sections?.chime;
-  return candidateMode && chime ? {...chime,notifyEnabled:false} : chime;
-}
-chimeScheduler = createScheduler({ coordinator: chimeCoordinator, output: chimeOutput, getChime: readChimeForOutput, onStatus: message => { chimeStatusMessage = message; renderChime(); } });
+    chimeOutput = createOutputAdapter();
+    let hadChimeLeadership = false;
+    chimeCoordinator = createCoordinator({
+      isDataCurrent: () => !reviewOwnsClock() && chimeDataCurrent(),
+      isAudioUnlocked: () => chimeOutput.audioUnlocked,
+      onChange: status => { if (hadChimeLeadership && !status.leader) chimeOutput.stop(); hadChimeLeadership = status.leader; chimeScheduler?.update(); renderChime(); }
+    });
+    chimeScheduler = createScheduler({ coordinator: chimeCoordinator, output: chimeOutput, getChime: readChimeForOutput, onStatus: message => { chimeStatusMessage = message; renderChime(); } });
     // Consume the mode-switch guard once. A later reload must not pause every running tab.
     if (chimeExecutionPreference.startRequired && !chimeExecutionPreference.invalid && pauseChime()?.ok) {
       try {
