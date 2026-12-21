@@ -160,3 +160,46 @@ for (const offline of [false, true]) {
     }
   });
 }
+
+test('Page-bound backend requires upgraded helper before sending a command', async () => {
+  const h = setup();
+  const backend = createNativeHelperBackend({
+    getCanonical: () => h.canonical, isDataCurrent: () => true,
+    fetch: h.api.fetch, hash, pageBound: true
+  });
+  assert.equal((await backend.start()).ok,false);
+  assert.match(backend.getStatus().message,/请升级/);
+  assert.deepEqual(h.api.calls.map(call => call.path),['/health']);
+});
+
+test('Page-bound backend acknowledges events only while the same page is open', async () => {
+  const h = setup();
+  h.api.state = { ...h.api.state, capabilities: { ...caps, pageBoundPlayback: true } };
+  const calls = [], pending = [];
+  const backend = createNativeHelperBackend({
+    getCanonical: () => h.canonical, isDataCurrent: () => true, hash, pageBound: true,
+    fetch: async (url, options={}) => {
+      const path = new URL(url).pathname;
+      if (!path.startsWith('/page/')) return h.api.fetch(url,options);
+      const body = JSON.parse(options.body);
+      calls.push({path,body,options});
+      const response = data => ({ ok:true, json:async()=>({ ...h.api.state, ...data }) });
+      if (path === '/page/start') return response({ runtimeState:'RUNNING' });
+      if (path === '/page/poll') return new Promise(resolve => pending.push(events => resolve(response({events}))));
+      return response({});
+    }
+  });
+  assert.equal((await backend.start()).ok,true);
+  pending.shift()(['first']);
+  await new Promise(resolve => setImmediate(resolve));
+  const session = calls[0].body.page;
+  assert.deepEqual(calls.map(call=>call.path),['/page/start','/page/poll','/page/play','/page/poll']);
+  assert.deepEqual(calls[2].body,{protocolVersion:2,page:session,events:['first']});
+  backend.pageLeft();
+  pending.shift()(['after-close']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1).path,'/page/stop');
+  assert.equal(calls.at(-1).body.page,session);
+  assert.equal(calls.at(-1).options.keepalive,true);
+  assert.equal(calls.filter(call=>call.path==='/page/play').length,1);
+});

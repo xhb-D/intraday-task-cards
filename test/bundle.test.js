@@ -2,21 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-test('production bundle: index 使用 classic bundle，包含统一持久化与四路由且仅显式 Native Dev Mode 使用精确 loopback', () => {
+test('production bundle: index 使用 classic bundle，包含统一持久化与四路由且本机助手仅使用精确 loopback', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const bundle = readFileSync(new URL('../dist/app.bundle.js', import.meta.url), 'utf8');
-  assert.match(html, /<script src="dist\/app\.bundle\.js\?v=bias-20261221-v121-natural-chime"><\/script>/);
-  assert.match(html, /<link rel="stylesheet" href="natural-chime\.css\?v=bias-20261221-v121-natural-chime">/);
-  assert.match(html, /<link rel="stylesheet" href="appearance\.css\?v=bias-20261221-v121-natural-chime">/);
-  assert.equal((html.match(/\?v=bias-20261221-v121-natural-chime/g) || []).length, 10, '全部脚本和样式使用同一发布版本，避免新旧资源混载');
+  assert.match(html, /<script src="dist\/app\.bundle\.js\?v=bias-20261221-v121-local-helper"><\/script>/);
+  assert.match(html, /<link rel="stylesheet" href="natural-chime\.css\?v=bias-20261221-v121-local-helper">/);
+  assert.match(html, /<link rel="stylesheet" href="appearance\.css\?v=bias-20261221-v121-local-helper">/);
+  assert.equal((html.match(/\?v=bias-20261221-v121-local-helper/g) || []).length, 10, '全部脚本和样式使用同一发布版本，避免新旧资源混载');
   const resources = [...html.matchAll(/(?:src|href)="([^\"]+\.(?:css|js)\?v=([^\"]+))"/g)];
   assert.equal(resources.length, 10);
-  assert.ok(resources.every(([, , version]) => version === 'bias-20261221-v121-natural-chime'));
+  assert.ok(resources.every(([, , version]) => version === 'bias-20261221-v121-local-helper'));
   assert.doesNotMatch(html, /v6-setup-hotfix-20261005/);
   assert.doesNotMatch(html, /type="module"/);
   assert.doesNotMatch(bundle, /^import\s/m);
   assert.doesNotMatch(bundle, /engine\.calculateRiskDecision/);
-  assert.deepEqual([...bundle.matchAll(/https?:\/\/[^'\"\s]+/g)].map(match => match[0]), ['https://127.0.0.1:17839']);
+  assert.deepEqual([...bundle.matchAll(/https?:\/\/[^'\"\s]+/g)].map(match => match[0]), ['https://127.0.0.1:17839', 'http://127.0.0.1:17841']);
   assert.match(bundle, /nativeMode: nativeChimeDevMode/);
   assert.match(bundle, /if \(nativeChimeDevMode\) \{/);
   assert.match(bundle, /trading-control-center:v1/);

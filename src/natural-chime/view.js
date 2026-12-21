@@ -28,14 +28,14 @@ function makeButton(text, action, className = '') {
   return button;
 }
 
-export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, retireNative = false }) {
+export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, retireNative = false, pageBound = false }) {
   if (!summaryHost || !settingsHost) return { render() {}, refreshVoices() {}, showMessage() {} };
 
   const summary = node('section', 'chime-panel'); summary.setAttribute('aria-label', '自然周期报时');
   const modeSelect = document.createElement('select'); modeSelect.dataset.chimeExecutionMode = 'true'; modeSelect.setAttribute('aria-label', '本机报时方式');
   for (const [value, text] of [['browser', '浏览器报时'], ['native', '后台助手报时']]) { const option = node('option', '', text); option.value = value; modeSelect.appendChild(option); }
   modeSelect.value = mode;
-  const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
+  const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : pageBound ? '看板关闭后，后台助手停止报时。重新打开后点击「开始报时」。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
   modeSelect.addEventListener('change', () => { const next = modeSelect.value; modeSelect.value = mode; onModeChange?.(next); });
   const setupButton = makeButton('安装和连接说明', 'setup');
   const setupHelp = node('p', 'chime-message', '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
@@ -234,7 +234,7 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
       if (status.message) messages.push(status.message);
       if (status.connectionState !== 'CONNECTED') messages.push('当前后台运行状态未知；不会自动切换浏览器报时。');
       if (status.configState === 'MISMATCH') messages.push(status.runtimeState === 'RUNNING' ? '后台助手正在按另一份已应用配置运行；点击开始报时将同步当前网页配置并继续。' : '网页与助手配置不同；点击开始报时同步。');
-      if (status.connectionState === 'CONNECTED' && status.helperStatus?.launchManaged === true) messages.push('后台助手由登录服务启动；重启后需手动开始报时。');
+      if (!pageBound && status.connectionState === 'CONNECTED' && status.helperStatus?.launchManaged === true) messages.push('后台助手由登录服务启动；重启后需手动开始报时。');
       if (status.connectionState === 'CONNECTED' && status.helperStatus?.lastRebaseReason === 'wake') messages.push('最近唤醒后已重新对齐未来报时；睡眠期间的提醒不补播。');
       messages.push('后台助手模式仅使用提示音和中文语音，不使用系统通知。');
       if (status.helperStatus?.tls?.state === 'TLS_RENEWAL_REQUIRED') messages.push('本机 HTTPS 证书将在30天内到期，请运行个人版续期命令。');

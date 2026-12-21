@@ -4858,8 +4858,9 @@ async function nativeConfigHash(chime, cryptoProvider = globalThis.crypto) {
 
 
 const NATIVE_PROTOCOL = 2;
-function createNativeHelperBackend({ getCanonical, isDataCurrent, onChange = () => {}, fetch: fetcher = globalThis.fetch, base = 'https://127.0.0.1:17839', hash = nativeConfigHash, timeoutMs = 5000 }) {
+function createNativeHelperBackend({ getCanonical, isDataCurrent, onChange = () => {}, fetch: fetcher = globalThis.fetch, base = 'https://127.0.0.1:17839', hash = nativeConfigHash, timeoutMs = 5000, pageBound = false }) {
   let token = null, tail = Promise.resolve(), pendingRefresh = null, actionCount = 0;
+  let pageActive = true, controlPage = null;
   let snapshot = { mode: 'native', connectionState: 'DISCONNECTED', runtimeState: 'UNKNOWN', configState: 'UNKNOWN', protocolVersion: null, nativeVoices: [], capabilities: {}, message: '', appliedConfigHash: null };
   function changed() { onChange(getStatus()); }
   function getStatus() { return { ...snapshot, nativeVoices: [...snapshot.nativeVoices], busy: actionCount > 0 }; }
@@ -4868,8 +4869,11 @@ function createNativeHelperBackend({ getCanonical, isDataCurrent, onChange = () 
     return data?.ok === true && data.protocolVersion === NATIVE_PROTOCOL && c?.scheduler === 'natural-five-slot-v1' && c.sound === true && c.speech === true && c.appliedSnapshot === true && typeof c.notification === 'boolean';
   }
   function issue(code, message) { return Object.assign(new Error(message), { code }); }
-  async function request(route, body) {
+  async function request(route, body, pageSignal) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMs);
+    const cancel = () => controller.abort();
+    if (pageSignal?.aborted) cancel();
+    else pageSignal?.addEventListener('abort', cancel, { once: true });
     try {
       const options = { signal: controller.signal, credentials: 'omit', cache: 'no-store' };
       if (body !== undefined) Object.assign(options, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Chime-Token': token || '' }, body: JSON.stringify(body) });
@@ -4880,7 +4884,10 @@ function createNativeHelperBackend({ getCanonical, isDataCurrent, onChange = () 
       if (!response.ok || data?.ok !== true) throw issue(data?.error === 'VERSION_MISMATCH' ? 'VERSION_MISMATCH' : 'ERROR', data?.message || data?.error || `HTTP ${response.status}`);
       if (!compatible(data)) { snapshot.protocolVersion = data?.protocolVersion ?? null; throw issue('VERSION_MISMATCH', '后台助手版本或必需能力不兼容。'); }
       return data;
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      pageSignal?.removeEventListener('abort', cancel);
+    }
   }
   function failed(error) {
     token = null;
@@ -4911,6 +4918,7 @@ function createNativeHelperBackend({ getCanonical, isDataCurrent, onChange = () 
   async function syncCanonical() {
     if (!isDataCurrent()) throw issue('ERROR', '统一存档只读、冲突或尚未安全保存；未同步后台助手。');
     await handshake();
+    if (pageBound && snapshot.capabilities.pageBoundPlayback !== true) throw issue('VERSION_MISMATCH', '请升级到支持关页即停的后台助手。');
     const canonical = getCanonical(), chime = structuredClone(canonical.chime), revision = canonical.revision;
     if (!Number.isSafeInteger(revision) || revision < 0) throw issue('ERROR', '统一存档版本无效。');
     const configHash = await hash(chime);
@@ -4930,20 +4938,76 @@ function createNativeHelperBackend({ getCanonical, isDataCurrent, onChange = () 
     }).finally(() => { pendingRefresh = null; });
     return pendingRefresh;
   }
+  const pageCommand = session => ({ protocolVersion: NATIVE_PROTOCOL, page: session.id });
+  function releasePage() {
+    const session = controlPage;
+    controlPage = null;
+    if (!session) return;
+    session.abort.abort();
+    // The helper also expires the session and never plays an unacknowledged event.
+    void fetcher(base + '/page/stop', {
+      method: 'POST', credentials: 'omit', cache: 'no-store', keepalive: true,
+      headers: { 'Content-Type': 'application/json', 'X-Chime-Token': session.token },
+      body: JSON.stringify(pageCommand(session))
+    }).catch(() => {});
+  }
+  async function watchPage(session) {
+    try {
+      while (controlPage === session && pageActive && isDataCurrent()) {
+        const data = await request('/page/poll', pageCommand(session), session.abort.signal);
+        if (controlPage !== session || !pageActive || !isDataCurrent()) break;
+        if (!Array.isArray(data.events) || data.events.length > 10 || data.events.some(id => typeof id !== 'string')) {
+          throw issue('ERROR', '后台助手返回无效报时事件。');
+        }
+        if (data.events.length) await request('/page/play', { ...pageCommand(session), events: data.events }, session.abort.signal);
+      }
+    } catch (error) {
+      if (controlPage === session && pageActive) failed(error);
+    } finally {
+      if (controlPage === session) releasePage();
+    }
+  }
   return {
     mode: 'native', getStatus, refresh,
     // Telemetry and reconnect NEVER apply; only explicit actions or canonical-save callbacks do.
     settingsSaved() { return queue(true, async () => { await syncCanonical(); await readStatus(); return { ok: true }; }); },
     start() { return queue(true, async () => {
+      if (pageBound && controlPage) return { ok: true };
+      if (pageBound && !pageActive) throw issue('ERROR', '请在已打开的看板启动报时。');
       const applied = await syncCanonical();
       const latestHash = await hash(getCanonical().chime);
       if (!isDataCurrent() || latestHash !== applied.configHash) throw issue('ERROR', '配置在START前变化；未启动。');
-      await request('/start', { protocolVersion: NATIVE_PROTOCOL }); const status = await readStatus();
-      if (status.runtimeState !== 'RUNNING' || snapshot.configState !== 'IN_SYNC') throw issue('ERROR', '后台助手尚未确认当前配置RUNNING。');
-      return { ok: true };
+      if (!pageBound) {
+        await request('/start', { protocolVersion: NATIVE_PROTOCOL });
+        const status = await readStatus();
+        if (status.runtimeState !== 'RUNNING' || snapshot.configState !== 'IN_SYNC') throw issue('ERROR', '后台助手尚未确认当前配置RUNNING。');
+        return { ok: true };
+      }
+      if (!pageActive) return { ok: false };
+      const session = { id: crypto.randomUUID(), token, abort: new AbortController() };
+      controlPage = session;
+      try {
+        const status = await request('/page/start', pageCommand(session), session.abort.signal);
+        if (controlPage !== session) return { ok: false };
+        if (status.runtimeState !== 'RUNNING' || status.appliedConfigHash !== applied.configHash) {
+          throw issue('ERROR', '后台助手尚未确认当前看板启动。');
+        }
+        snapshot = { ...snapshot, connectionState: 'CONNECTED', runtimeState: 'RUNNING', configState: 'IN_SYNC', message: '' };
+        changed();
+        void watchPage(session);
+        return { ok: true };
+      } catch (error) {
+        if (controlPage === session) releasePage();
+        throw error;
+      }
     }); },
-    pause() { return queue(true, async () => { await handshake(); await request('/pause', { protocolVersion: NATIVE_PROTOCOL }); const status = await readStatus(); if (status.runtimeState !== 'PAUSED') throw issue('ERROR', '后台助手未确认PAUSED。'); return { ok: true }; }); },
+    pause() {
+      releasePage();
+      return queue(true, async () => { await handshake(); await request('/pause', { protocolVersion: NATIVE_PROTOCOL }); const status = await readStatus(); if (status.runtimeState !== 'PAUSED') throw issue('ERROR', '后台助手未确认PAUSED。'); return { ok: true }; });
+    },
     preview() { return queue(true, async () => { await syncCanonical(); await request('/preview', { protocolVersion: NATIVE_PROTOCOL }); await readStatus(); return { ok: true }; }); },
+    pageLeft() { pageActive = false; releasePage(); },
+    pageReturned() { pageActive = true; },
     invalidate() { snapshot.message = '统一存档当前只读；后台运行状态以助手为准，不会自动修改或接管。'; changed(); },
     getVoices() { return snapshot.nativeVoices.map(v => ({ voiceURI: v.identifier, name: v.name, lang: v.language })); }
   };
@@ -5050,14 +5114,14 @@ function makeButton(text, action, className = '') {
   return button;
 }
 
-function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, retireNative = false }) {
+function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, retireNative = false, pageBound = false }) {
   if (!summaryHost || !settingsHost) return { render() {}, refreshVoices() {}, showMessage() {} };
 
   const summary = node('section', 'chime-panel'); summary.setAttribute('aria-label', '自然周期报时');
   const modeSelect = document.createElement('select'); modeSelect.dataset.chimeExecutionMode = 'true'; modeSelect.setAttribute('aria-label', '本机报时方式');
   for (const [value, text] of [['browser', '浏览器报时'], ['native', '后台助手报时']]) { const option = node('option', '', text); option.value = value; modeSelect.appendChild(option); }
   modeSelect.value = mode;
-  const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
+  const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : pageBound ? '看板关闭后，后台助手停止报时。重新打开后点击「开始报时」。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
   modeSelect.addEventListener('change', () => { const next = modeSelect.value; modeSelect.value = mode; onModeChange?.(next); });
   const setupButton = makeButton('安装和连接说明', 'setup');
   const setupHelp = node('p', 'chime-message', '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
@@ -5256,7 +5320,7 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
       if (status.message) messages.push(status.message);
       if (status.connectionState !== 'CONNECTED') messages.push('当前后台运行状态未知；不会自动切换浏览器报时。');
       if (status.configState === 'MISMATCH') messages.push(status.runtimeState === 'RUNNING' ? '后台助手正在按另一份已应用配置运行；点击开始报时将同步当前网页配置并继续。' : '网页与助手配置不同；点击开始报时同步。');
-      if (status.connectionState === 'CONNECTED' && status.helperStatus?.launchManaged === true) messages.push('后台助手由登录服务启动；重启后需手动开始报时。');
+      if (!pageBound && status.connectionState === 'CONNECTED' && status.helperStatus?.launchManaged === true) messages.push('后台助手由登录服务启动；重启后需手动开始报时。');
       if (status.connectionState === 'CONNECTED' && status.helperStatus?.lastRebaseReason === 'wake') messages.push('最近唤醒后已重新对齐未来报时；睡眠期间的提醒不补播。');
       messages.push('后台助手模式仅使用提示音和中文语音，不使用系统通知。');
       if (status.helperStatus?.tls?.state === 'TLS_RENEWAL_REQUIRED') messages.push('本机 HTTPS 证书将在30天内到期，请运行个人版续期命令。');
@@ -7257,6 +7321,7 @@ const localBiasHost = ['127.0.0.1','localhost','[::1]'].includes(appLocation?.ho
 const pagesBiasHost = appLocation?.protocol === 'https:' && appLocation.hostname === 'xhb-d.github.io' &&
   appLocation.pathname.startsWith('/intraday-task-cards/');
 const candidateMode = document.body?.dataset?.bias121 === 'v121' && (localBiasHost || pagesBiasHost);
+const localPageChime = candidateMode && appLocation?.origin === 'http://127.0.0.1:17841';
 const candidateSymbol = symbol => candidateMode && bias121.symbols.includes(symbol);
 const homeSymbols = candidateMode ? bias121.symbols : reviewModel.symbols;
 const attentionEnabled = document.body?.dataset?.attention === 'v01';
@@ -7284,10 +7349,10 @@ function saveReview(review) {
 }
 
 try { storage = globalThis.localStorage; } catch (_) { storage = null; }
-const chimeExecutionPreference = candidateMode && localBiasHost ? {mode:'browser'} :
+const chimeExecutionPreference = candidateMode && localBiasHost && !localPageChime ? {mode:'browser'} :
   readChimeExecutionPreference(storage, candidateMode ? '' : appLocation?.search || '');
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
-const retireNativeChime = candidateMode && nativeChimeDevMode;
+const retireNativeChime = candidateMode && nativeChimeDevMode && !localPageChime;
 let chimeModeSwitch = null;
 let chimeModeChangedExternally = false;
 let observedAudioContext = null;
@@ -7748,12 +7813,13 @@ chimeExecution = createChimeExecutionBackend({
   },
   createNative: () => createNativeHelperBackend({
     getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent,
+    pageBound: localPageChime,
     onChange: () => { chimeView?.refreshVoices(); renderChime(); }
   })
 });
 chimeModeSwitch = createChimeModeSwitch({
   backend: chimeExecution, storage,
-  createNative: () => createNativeHelperBackend({ getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent }),
+  createNative: () => createNativeHelperBackend({ getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent, pageBound: localPageChime }),
   verifyBrowser: () => verifyBrowserQuiescent({ backend: chimeExecution, storage, locks: globalThis.navigator?.locks }),
   reload: () => { const url = new URL(globalThis.location.href); url.searchParams.delete('nativeChime'); if (url.href === globalThis.location.href) globalThis.location.reload(); else globalThis.location.replace(url.href); },
   onChange: () => renderChime()
@@ -7765,6 +7831,7 @@ window.addEventListener('storage', event => {
     if (nextMode.mode === 'browser' && !nextMode.startRequired) return;
   }
   if (chimeExecution.mode === 'browser') { chimeOutput?.stop(); chimeCoordinator?.invalidate('本机模式已在另一页面改变；当前页已停止报时。'); chimeScheduler?.stop(); }
+  else if (localPageChime) chimeExecution.pageLeft();
   chimeView?.showMessage('本机报时模式已改变；请重载当前页面后操作。');
   // Do not let an old tab subsequently START/preview its stale engine.
   chimeModeChangedExternally = true; renderChime();
@@ -7773,9 +7840,10 @@ chimeView = initChimeView({
   summaryHost: document.querySelector('#chime-summary-host'), settingsHost: document.querySelector('#chime-settings-host'),
   onSlotChange: (slotId, next) => persistChime(next, slotId),
   onPreferenceChange: (_key, next) => persistChime(next),
-  mode: chimeExecution.mode, browserOnly:candidateMode && !retireNativeChime, retireNative:retireNativeChime,
+  mode: chimeExecution.mode, browserOnly:candidateMode && !retireNativeChime && !localPageChime, retireNative:retireNativeChime,
+  pageBound: localPageChime,
   onModeChange: next => {
-    if (!chimeModeChangedExternally && (!candidateMode || (retireNativeChime && next === 'browser'))) void chimeModeSwitch.switchMode(next);
+    if (!chimeModeChangedExternally && (!candidateMode || localPageChime || (retireNativeChime && next === 'browser'))) void chimeModeSwitch.switchMode(next);
   },
   getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
   onStart: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); },
@@ -7837,7 +7905,11 @@ if (nativeChimeDevMode) {
   void chimeExecution.refresh();
   setInterval(() => { if (document.visibilityState !== 'hidden') void chimeExecution.refresh(); }, 3000);
   window.addEventListener('focus', () => { void chimeExecution.refresh(); });
-  window.addEventListener('pageshow', () => { void chimeExecution.refresh(); });
+  window.addEventListener('pagehide', () => { if (localPageChime) chimeExecution.pageLeft(); });
+  window.addEventListener('pageshow', () => {
+    if (localPageChime && !chimeModeChangedExternally) chimeExecution.pageReturned();
+    void chimeExecution.refresh();
+  });
 }
 
 })();

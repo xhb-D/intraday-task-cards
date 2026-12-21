@@ -72,6 +72,7 @@ const localBiasHost = ['127.0.0.1','localhost','[::1]'].includes(appLocation?.ho
 const pagesBiasHost = appLocation?.protocol === 'https:' && appLocation.hostname === 'xhb-d.github.io' &&
   appLocation.pathname.startsWith('/intraday-task-cards/');
 const candidateMode = document.body?.dataset?.bias121 === 'v121' && (localBiasHost || pagesBiasHost);
+const localPageChime = candidateMode && appLocation?.origin === 'http://127.0.0.1:17841';
 const candidateSymbol = symbol => candidateMode && bias121.symbols.includes(symbol);
 const homeSymbols = candidateMode ? bias121.symbols : reviewModel.symbols;
 const attentionEnabled = document.body?.dataset?.attention === 'v01';
@@ -99,10 +100,10 @@ function saveReview(review) {
 }
 
 try { storage = globalThis.localStorage; } catch (_) { storage = null; }
-const chimeExecutionPreference = candidateMode && localBiasHost ? {mode:'browser'} :
+const chimeExecutionPreference = candidateMode && localBiasHost && !localPageChime ? {mode:'browser'} :
   readChimeExecutionPreference(storage, candidateMode ? '' : appLocation?.search || '');
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
-const retireNativeChime = candidateMode && nativeChimeDevMode;
+const retireNativeChime = candidateMode && nativeChimeDevMode && !localPageChime;
 let chimeModeSwitch = null;
 let chimeModeChangedExternally = false;
 let observedAudioContext = null;
@@ -563,12 +564,13 @@ chimeExecution = createChimeExecutionBackend({
   },
   createNative: () => createNativeHelperBackend({
     getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent,
+    pageBound: localPageChime,
     onChange: () => { chimeView?.refreshVoices(); renderChime(); }
   })
 });
 chimeModeSwitch = createChimeModeSwitch({
   backend: chimeExecution, storage,
-  createNative: () => createNativeHelperBackend({ getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent }),
+  createNative: () => createNativeHelperBackend({ getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent, pageBound: localPageChime }),
   verifyBrowser: () => verifyBrowserQuiescent({ backend: chimeExecution, storage, locks: globalThis.navigator?.locks }),
   reload: () => { const url = new URL(globalThis.location.href); url.searchParams.delete('nativeChime'); if (url.href === globalThis.location.href) globalThis.location.reload(); else globalThis.location.replace(url.href); },
   onChange: () => renderChime()
@@ -580,6 +582,7 @@ window.addEventListener('storage', event => {
     if (nextMode.mode === 'browser' && !nextMode.startRequired) return;
   }
   if (chimeExecution.mode === 'browser') { chimeOutput?.stop(); chimeCoordinator?.invalidate('本机模式已在另一页面改变；当前页已停止报时。'); chimeScheduler?.stop(); }
+  else if (localPageChime) chimeExecution.pageLeft();
   chimeView?.showMessage('本机报时模式已改变；请重载当前页面后操作。');
   // Do not let an old tab subsequently START/preview its stale engine.
   chimeModeChangedExternally = true; renderChime();
@@ -588,9 +591,10 @@ chimeView = initChimeView({
   summaryHost: document.querySelector('#chime-summary-host'), settingsHost: document.querySelector('#chime-settings-host'),
   onSlotChange: (slotId, next) => persistChime(next, slotId),
   onPreferenceChange: (_key, next) => persistChime(next),
-  mode: chimeExecution.mode, browserOnly:candidateMode && !retireNativeChime, retireNative:retireNativeChime,
+  mode: chimeExecution.mode, browserOnly:candidateMode && !retireNativeChime && !localPageChime, retireNative:retireNativeChime,
+  pageBound: localPageChime,
   onModeChange: next => {
-    if (!chimeModeChangedExternally && (!candidateMode || (retireNativeChime && next === 'browser'))) void chimeModeSwitch.switchMode(next);
+    if (!chimeModeChangedExternally && (!candidateMode || localPageChime || (retireNativeChime && next === 'browser'))) void chimeModeSwitch.switchMode(next);
   },
   getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
   onStart: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); },
@@ -652,5 +656,9 @@ if (nativeChimeDevMode) {
   void chimeExecution.refresh();
   setInterval(() => { if (document.visibilityState !== 'hidden') void chimeExecution.refresh(); }, 3000);
   window.addEventListener('focus', () => { void chimeExecution.refresh(); });
-  window.addEventListener('pageshow', () => { void chimeExecution.refresh(); });
+  window.addEventListener('pagehide', () => { if (localPageChime) chimeExecution.pageLeft(); });
+  window.addEventListener('pageshow', () => {
+    if (localPageChime && !chimeModeChangedExternally) chimeExecution.pageReturned();
+    void chimeExecution.refresh();
+  });
 }
