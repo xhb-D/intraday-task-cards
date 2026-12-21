@@ -4,9 +4,9 @@
 
 ## macOS 后台报时助手
 
-在另一台 Mac 上，下载 0.5.0 安装包后按说明安装，即可在正式看板选择「后台助手报时」。每台 Mac 在安装时生成自己的证书。
+在另一台 Mac 上，下载 0.5.1 安装包后按说明安装，即可在正式看板选择「后台助手报时」。每台 Mac 在安装时生成自己的证书。
 
-- [下载 macOS 0.5.0 安装包（Apple 芯片和 Intel）](https://github.com/xhb-D/intraday-task-cards/releases/download/chime-helper-v0.5.0/ChimeHelper-0.5.0-macOS-universal.zip)
+- [下载 macOS 0.5.1 安装包（Apple 芯片和 Intel）](https://github.com/xhb-D/intraday-task-cards/releases/download/chime-helper-v0.5.1/ChimeHelper-0.5.1-macOS-universal.zip)
 - [安装与升级说明](macos/安装说明.md)
 - [Swift 源码](macos/macos-chime-helper/Sources)
 

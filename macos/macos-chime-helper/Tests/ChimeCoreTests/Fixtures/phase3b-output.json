@@ -32,7 +32,7 @@
             "stopAt": 0.23
           }
         ],
-        "speechText": "距离18:30报时还有30秒",
+        "speechText": "距离报时30 秒",
         "notificationTitle": "即将报时",
         "notificationBody": "18:30，还有 30 秒"
       }
@@ -156,7 +156,7 @@
             "stopAt": 0.8300000000000001
           }
         ],
-        "speechText": "现在时间，18:30。",
+        "speechText": "现在 18:30",
         "notificationTitle": "报时",
         "notificationBody": "现在时间 18:30"
       }
@@ -188,7 +188,7 @@
             "stopAt": 0.23
           }
         ],
-        "speechText": "距离00:00报时还有30秒",
+        "speechText": "距离报时30 秒",
         "notificationTitle": "即将报时",
         "notificationBody": "00:00，还有 30 秒"
       }
@@ -312,7 +312,7 @@
             "stopAt": 0.8300000000000001
           }
         ],
-        "speechText": "现在时间，00:00。",
+        "speechText": "现在 00:00",
         "notificationTitle": "报时",
         "notificationBody": "现在时间 00:00"
       }

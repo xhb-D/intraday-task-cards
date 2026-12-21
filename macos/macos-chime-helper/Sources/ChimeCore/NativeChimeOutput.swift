@@ -82,8 +82,14 @@ public struct OutputContent: Codable, Equatable {
         let parts=calendar.dateComponents([.hour,.minute],from:Date(timeIntervalSince1970:boundaryMs/1000))
         let hhmm=String(format:"%02d:%02d",parts.hour!,parts.minute!)
         switch kind {
-        case "main":speech="现在时间，\(hhmm)。";title="报时";body="现在时间 \(hhmm)"
-        case "early":speech="距离\(hhmm)报时还有\(earlySeconds)秒";title="即将报时";body="\(hhmm)，还有 \(earlySeconds) 秒"
+        case "main":
+            speech = "现在 \(hhmm)"
+            title = "报时"
+            body = "现在时间 \(hhmm)"
+        case "early":
+            speech = "距离报时\(earlySeconds) 秒"
+            title = "即将报时"
+            body = "\(hhmm)，还有 \(earlySeconds) 秒"
         case "preview":speech="提示音试听。";title="";body=""
         default:throw POCError("Unknown output kind")
         }

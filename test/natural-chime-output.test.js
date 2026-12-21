@@ -28,6 +28,27 @@ function makeAudioEnvironment() {
   return { environment: { AudioContext }, oscillators };
 }
 
+test('Scheduled announcements use the short speech for early and main chimes', async () => {
+  const { environment } = makeAudioEnvironment();
+  const spoken = [];
+  environment.SpeechSynthesisUtterance = class {
+    constructor(text) { this.text = text; }
+  };
+  environment.speechSynthesis = {
+    getVoices: () => [{ lang: 'zh-CN', voiceURI: 'zh' }],
+    cancel() {},
+    speak: ({ text }) => spoken.push(text)
+  };
+  const output = createOutputAdapter(environment);
+  const options = { voiceEnabled: true };
+  const timeLabel = () => '18:30:00';
+
+  await output.announce('early', 0, 30, options, timeLabel);
+  await output.announce('main', 0, 0, options, timeLabel);
+
+  assert.deepEqual(spoken, ['距离报时30 秒', '现在 18:30']);
+});
+
 test('Preview keeps its temporary audio leadership until both beeps finish', async () => {
   const { environment, oscillators } = makeAudioEnvironment();
   const output = createOutputAdapter(environment);

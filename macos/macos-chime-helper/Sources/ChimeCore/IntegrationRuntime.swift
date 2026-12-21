@@ -37,7 +37,7 @@ public final class IntegrationRuntime {
     public var health:[String:Any] {
         var capabilities = Self.capabilities
         if requiresPage { capabilities["pageBoundPlayback"] = true }
-        return ["ok":true,"helperVersion":requiresPage ? "0.5.0-page-bound" : "0.3.0-phase3c-dev","protocolVersion":2,"capabilities":capabilities]
+        return ["ok":true,"helperVersion":requiresPage ? "0.5.1-page-bound" : "0.3.0-phase3c-dev","protocolVersion":2,"capabilities":capabilities]
     }
     public var status:[String:Any] {
         var result = health

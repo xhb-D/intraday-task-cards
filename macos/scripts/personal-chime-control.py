@@ -187,7 +187,11 @@ def manifest():
     m=json.loads((BASE/"tls/active.json").read_text());old={}
     if (BASE/"install-manifest.json").exists():old=json.loads((BASE/"install-manifest.json").read_text())
     version = curl("/status")["helperVersion"] if service_loaded() else old.get("helperVersion","0.3.0-phase3c-dev")
-    row={"kind":MARKER,"helperVersion":version,"personalVersion":"0.5.0-personal" if version=="0.5.0-page-bound" else "0.4.1-personal","protocolVersion":2,"binarySHA256":sha(BASE/"bin/chime-helper"),"installedPath":str(BASE/"bin/chime-helper"),"launchagentLabel":LABEL,"tlsLeafFingerprint":m["leafFingerprint"],"tlsLeafLabel":m["leafLabel"],"tlsLeafExpiry":m["leafNotAfter"],"tlsRootFingerprint":m["rootFingerprint"],"installDate":old.get("installDate",datetime.datetime.now(datetime.timezone.utc).isoformat()),"snapshotSchema":1,"nativeNotification":"intentionally-disabled"}
+    page_bound_suffix = "-page-bound"
+    personal_version = "0.4.1-personal"
+    if version.endswith(page_bound_suffix):
+        personal_version = version.removesuffix(page_bound_suffix) + "-personal"
+    row={"kind":MARKER,"helperVersion":version,"personalVersion":personal_version,"protocolVersion":2,"binarySHA256":sha(BASE/"bin/chime-helper"),"installedPath":str(BASE/"bin/chime-helper"),"launchagentLabel":LABEL,"tlsLeafFingerprint":m["leafFingerprint"],"tlsLeafLabel":m["leafLabel"],"tlsLeafExpiry":m["leafNotAfter"],"tlsRootFingerprint":m["rootFingerprint"],"installDate":old.get("installDate",datetime.datetime.now(datetime.timezone.utc).isoformat()),"snapshotSchema":1,"nativeNotification":"intentionally-disabled"}
     jsonwrite(BASE/"install-manifest.json",row)
 
 def install(args):
