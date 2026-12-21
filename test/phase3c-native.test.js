@@ -95,7 +95,7 @@ function bundleHarness(native=true,{quota=false,modePreference=null,published=fa
    ? new URL('https://xhb-d.github.io/intraday-task-cards/#/home')
    : new URL('http://127.0.0.1:17841/');
  if (published) document.body = { dataset: { bias121: 'v121' }, classList: { add() {} } };
- const context={document,localStorage:storage,location:{href:location.href,hostname:location.hostname,protocol:location.protocol,pathname:location.pathname,replace(url){context.reloadURL=url},reload(){context.reloadURL=context.location.href},search:native?'?nativeChime=1':'',hash:'#/home'},window:{addEventListener(t,fn){listeners.set(t,[...(listeners.get(t)||[]),fn])}},console:{error(){}},setInterval(fn,ms){intervals.push({fn,ms});return 1},clearInterval(){},setTimeout,clearTimeout,Option:function(t,v){return {text:t,value:v}},Blob,URL,URLSearchParams,TextEncoder,Intl,Date,AbortController,crypto:webcrypto,fetch:api.fetch,__engines:engines,AudioContext:function(){engines.audio++},speechSynthesis:{getVoices(){engines.speech++;return []},speak(){engines.speech++},addEventListener(){engines.speech++}},Notification:function(){engines.notification++}};
+ const context={document,localStorage:storage,location:{href:location.href,hostname:location.hostname,protocol:location.protocol,pathname:location.pathname,origin:location.origin,replace(url){context.reloadURL=url},reload(){context.reloadURL=context.location.href},search:native?'?nativeChime=1':'',hash:'#/home'},window:{addEventListener(t,fn){listeners.set(t,[...(listeners.get(t)||[]),fn])}},console:{error(){}},setInterval(fn,ms){intervals.push({fn,ms});return 1},clearInterval(){},setTimeout,clearTimeout,Option:function(t,v){return {text:t,value:v}},Blob,URL,URLSearchParams,TextEncoder,Intl,Date,AbortController,crypto:webcrypto,fetch:api.fetch,__engines:engines,AudioContext:function(){engines.audio++},speechSynthesis:{getVoices(){engines.speech++;return []},speak(){engines.speech++},addEventListener(){engines.speech++}},Notification:function(){engines.notification++}};
  let bundle=readFileSync(new URL('../dist/app.bundle.js',import.meta.url),'utf8');
  for(const [name,key]of [['createScheduler','scheduler'],['createCoordinator','coordinator'],['createOutputAdapter','output']])bundle=bundle.replace(new RegExp(`(function ${name}\\([^]*?\\) \\{)`),`$1 __engines.${key}++;`);
  vm.runInNewContext('function structuredClone(v){return JSON.parse(JSON.stringify(v));}\n'+bundle,context);
@@ -125,38 +125,56 @@ test('Phase4 compiled Browser to Native really reloads same URL and never starts
 test('Phase4P compiled Native disabled notify keeps true canonical field and constructs zero Browser Notification',async()=>{const h=bundleHarness(true);await h.flush();const before=h.data.get(UNIFIED_KEY);const checkbox=find(h.home,e=>e.dataset.chimePreference==='notifyEnabled');assert.equal(checkbox.disabled,true);checkbox.checked=false;checkbox.change();await h.flush();assert.equal(h.data.get(UNIFIED_KEY),before);assert.equal(h.engines.notification,0);assert.match(h.home.textContent,/不使用系统通知/);assert.doesNotMatch(h.home.textContent,/等待.*签名/)});
 test('Phase4P Browser notification preference remains enabled and editable',async()=>{const h=bundleHarness(false);await h.flush();const checkbox=find(h.home,e=>e.dataset.chimePreference==='notifyEnabled');assert.equal(checkbox.disabled,false);assert.match(h.home.textContent,/浏览器系统通知/);const before=JSON.parse(h.data.get(UNIFIED_KEY));checkbox.checked=!before.sections.chime.notifyEnabled;checkbox.change();await h.flush();const after=JSON.parse(h.data.get(UNIFIED_KEY));assert.equal(after.sections.chime.notifyEnabled,!before.sections.chime.notifyEnabled);assert.deepEqual(after.sections.intraday,before.sections.intraday)});
 
-for (const offline of [false, true]) {
-  test(`Published v1.2.1 helper switch ${offline ? 'blocks if pause cannot be confirmed' : 'pauses before switching to browser chimes'}`, async () => {
-    const modeKey = 'trading-control-center:natural-chime:execution-mode:v1';
-    const legacy = { version: 1, mode: 'native', startRequired: true };
-    const h = bundleHarness(false, { modePreference: legacy, published: true });
-    h.api.state = { ...h.api.state, snapshotState: 'VALID', appliedConfigHash: '0'.repeat(64) };
-    await h.flush();
-    const canonical = h.data.get(UNIFIED_KEY);
-    assert.match(h.home.textContent, /旧后台助手.*已连接.*已暂停/);
-    assert.doesNotMatch(h.home.textContent, /配置未同步|点击开始报时同步/);
-    for (const [action, label] of [['start', '开始报时'], ['pause', '暂停'], ['preview', '试听提示音']]) {
-      const control = find(h.home, element => element.dataset.chimeAction === action);
-      assert.equal(control.textContent, label);
-      assert.equal(control.disabled, true);
-    }
-    const button = find(h.home, element => element.dataset.chimeAction === 'switch-browser');
-    assert.equal(button.textContent, '切换到浏览器报时');
-    assert.equal(button.disabled, false);
+test('Published dashboard keeps old native preference but blocks a helper without page-bound playback', async () => {
+  const modeKey = 'trading-control-center:natural-chime:execution-mode:v1';
+  const legacy = { version: 1, mode: 'native', startRequired: true };
+  const h = bundleHarness(false, { modePreference: legacy, published: true });
+  h.api.state = { ...h.api.state, snapshotState: 'VALID', appliedConfigHash: '0'.repeat(64) };
+  await h.flush();
+  const canonical = h.data.get(UNIFIED_KEY);
+  const select = find(h.home, element => element.dataset.chimeExecutionMode === 'true');
+  assert.equal(select.value, 'native');
+  assert.match(h.home.textContent, /请将本机后台助手升级到支持关页即停的版本/);
+  for (const [action, label] of [['start', '开始报时'], ['pause', '暂停'], ['preview', '试听提示音']]) {
+    const control = find(h.home, element => element.dataset.chimeAction === action);
+    assert.equal(control.textContent, label);
+    assert.equal(control.disabled, true);
+  }
+  select.value = 'browser';
+  select.change();
+  await h.flush();
+  assert.deepEqual(h.api.calls.filter(call => call.options.method === 'POST').map(call => call.path), ['/pause']);
+  assert.deepEqual(JSON.parse(h.data.get(modeKey)), { ...legacy, mode: 'browser' });
+  assert.equal(h.reloadURL, 'https://xhb-d.github.io/intraday-task-cards/#/home');
+  assert.equal(h.data.get(UNIFIED_KEY), canonical);
+});
 
-    if (offline) h.api.fail('offline');
-    h.api.calls.length = 0;
-    button.click();
+for (const upgraded of [false, true]) {
+  test(`Published dashboard ${upgraded ? 'can select the upgraded helper without auto-starting' : 'keeps browser chimes running with an old helper'}`, async () => {
+    const modeKey = 'trading-control-center:natural-chime:execution-mode:v1';
+    const runKey = 'trading-control-center:natural-chime:run:v1';
+    const h = bundleHarness(false, { published: true });
+    const canonical = h.data.get(UNIFIED_KEY);
+    const running = JSON.stringify({ version: 1, intent: 'running', generation: 1, updatedAt: 0 });
+    if (upgraded) h.api.state = { ...h.api.state, capabilities: { ...caps, pageBoundPlayback: true } };
+    else h.data.set(runKey, running);
+    const select = find(h.home, element => element.dataset.chimeExecutionMode === 'true');
+    assert.equal(select.value, 'browser');
+    assert.deepEqual(select.children.map(option => option.value), ['browser', 'native']);
+    select.value = 'native';
+    select.change();
     await h.flush();
-    const writes = h.api.calls.filter(call => call.options.method === 'POST');
-    assert.deepEqual(writes.map(call => call.path), offline ? [] : ['/pause']);
-    assert.deepEqual(JSON.parse(h.data.get(modeKey)), offline ? legacy : { ...legacy, mode: 'browser' });
-    assert.equal(h.reloadURL, offline ? undefined : 'https://xhb-d.github.io/intraday-task-cards/#/home');
+    const mutations = h.api.calls.filter(call => call.options.method === 'POST').map(call => call.path);
+    assert.deepEqual(mutations, upgraded ? ['/pause', '/config/apply'] : []);
     assert.equal(h.data.get(UNIFIED_KEY), canonical);
-    assert.equal(h.engines.scheduler, 0);
-    if (offline) {
-      assert.match(h.home.textContent, /无法确认后台助手已暂停/);
-      assert.equal(button.disabled, false);
+    if (upgraded) {
+      assert.deepEqual(JSON.parse(h.data.get(modeKey)), { version: 1, mode: 'native', startRequired: true });
+      assert.equal(h.reloadURL, 'https://xhb-d.github.io/intraday-task-cards/#/home');
+    } else {
+      assert.match(h.home.textContent, /请先升级本机后台助手以支持关页即停/);
+      assert.equal(h.data.get(runKey), running);
+      assert.equal(h.data.has(modeKey), false);
+      assert.equal(h.reloadURL, undefined);
     }
   });
 }

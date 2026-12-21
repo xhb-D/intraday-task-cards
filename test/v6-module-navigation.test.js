@@ -24,7 +24,7 @@ for(const route of ['risk','exit-research','chime','history','error'])test(`Modu
 test('Compact Chime: desktop groups and mobile wrapping retain complete warnings and safe controls',()=>{
   assert.match(view,/append\(modeRow, controlLabel\('本机报时方式', modeSelect, 'chime-mode-label'\), modeHint, setupButton\)/);
   assert.match(view,/append\(clockRow, clock, runtimeStatus\)/);
-  assert.match(view,/append\(summary, clockRow\);\s*if \(!retireNative\) append\(summary, preferences\);\s*append\(summary, actions, message, periodFooter\)/);
+  assert.match(view,/append\(summary, clockRow, preferences, actions, message, periodFooter\)/);
   assert.match(css,/\.chime-mode-row\{display:grid;grid-template-columns:auto minmax\(0,1fr\) auto/);
   assert.match(css,/\.chime-panel \.chime-home-preferences\{display:flex;align-items:center;flex-wrap:wrap/);
   assert.match(css,/\.chime-panel \.chime-actions\{margin-top:0;flex-wrap:wrap;overflow:visible\}/);

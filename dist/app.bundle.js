@@ -5056,7 +5056,7 @@ async function verifyBrowserQuiescent({ backend, storage, locks, now = Date.now,
   return false;
 }
 
-function createChimeModeSwitch({ backend, createNative, storage, verifyBrowser, reload, onChange = () => {} }) {
+function createChimeModeSwitch({ backend, createNative, storage, verifyBrowser, reload, requirePageBound = false, onChange = () => {} }) {
   let busy = false, message = '';
   const status = () => ({ busy, message });
   async function switchMode(next) {
@@ -5064,10 +5064,16 @@ function createChimeModeSwitch({ backend, createNative, storage, verifyBrowser, 
     busy = true; message = ''; onChange(status());
     try {
       if (backend.mode === 'browser') {
+        let native;
+        if (requirePageBound) {
+          native = createNative();
+          if (!(await native.refresh()).ok) throw Error('无法连接本机后台助手，请检查安装和连接状态。');
+          if (native.getStatus().capabilities?.pageBoundPlayback !== true) throw Error('请先升级本机后台助手以支持关页即停。');
+        }
         const result = await backend.pause();
         if (!result?.ok || !(await verifyBrowser())) throw Error('尚未确认浏览器报时权已释放；未启用后台助手。');
         backend.stopForSwitch?.();
-        const native = createNative();
+        native ??= createNative();
         // An already-running helper must also be stopped before explicit mode setup changes its snapshot.
         if (!(await native.pause()).ok || native.getStatus().runtimeState !== 'PAUSED') throw Error('无法连接并确认后台助手已暂停；浏览器保持暂停。');
         if (!(await native.settingsSaved()).ok || native.getStatus().configState !== 'IN_SYNC') throw Error('当前配置未被后台助手确认；浏览器保持暂停。');
@@ -5114,7 +5120,7 @@ function makeButton(text, action, className = '') {
   return button;
 }
 
-function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, retireNative = false, pageBound = false }) {
+function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, pageBound = false }) {
   if (!summaryHost || !settingsHost) return { render() {}, refreshVoices() {}, showMessage() {} };
 
   const summary = node('section', 'chime-panel'); summary.setAttribute('aria-label', '自然周期报时');
@@ -5124,13 +5130,13 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
   const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : pageBound ? '看板关闭后，后台助手停止报时。重新打开后点击「开始报时」。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
   modeSelect.addEventListener('change', () => { const next = modeSelect.value; modeSelect.value = mode; onModeChange?.(next); });
   const setupButton = makeButton('安装和连接说明', 'setup');
-  const setupHelp = node('p', 'chime-message', '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
+  const setupHelp = node('p', 'chime-message', pageBound ? '后台助手报时需要本机安装 0.5.0 或更新版本并完成 HTTPS 信任设置。' : '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
   setupButton.addEventListener('click', () => { setupHelp.hidden = !setupHelp.hidden; });
   const modeRow = node('div', 'chime-mode-row');
   append(modeRow, controlLabel('本机报时方式', modeSelect, 'chime-mode-label'), modeHint, setupButton);
   if (browserOnly) {
     append(summary, node('p', 'chime-message', '浏览器报时随页面关闭而停止。'));
-  } else if (!retireNative) append(summary, modeRow, setupHelp);
+  } else append(summary, modeRow, setupHelp);
   const clock = node('time', 'chime-clock', '北京时间 --:--:--'); clock.dataset.chimeClock = 'true';
   const runtimeStatus = node('p', 'chime-runtime', '全局已暂停'); runtimeStatus.dataset.chimeRuntime = 'true'; runtimeStatus.setAttribute('role', 'status'); runtimeStatus.setAttribute('aria-live', 'polite');
   const tags = node('div', 'chime-tags'); tags.dataset.chimeTags = 'true'; tags.setAttribute('role', 'list');
@@ -5145,30 +5151,26 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
   const notifyToggle = controlLabel(mode === 'native' ? '系统通知（后台助手不使用）' : '浏览器系统通知', notifyEnabled, 'chime-check');
   const preferenceError = node('p', 'chime-slot-error'); preferenceError.dataset.preferenceError = 'true'; preferenceError.setAttribute('role', 'status'); preferenceError.setAttribute('aria-live', 'polite');
   append(preferences, preferencesLegend, voiceToggle, controlLabel('播放声音', voiceSelect, 'chime-field'));
-  if (!browserOnly) append(preferences,notifyToggle);
+  if (!browserOnly && !pageBound) append(preferences,notifyToggle);
   append(preferences,preferenceError);
   const actions = node('div', 'chime-actions');
-  const startButton = makeButton('开始报时', 'start', retireNative ? '' : 'chime-primary');
+  const startButton = makeButton('开始报时', 'start', 'chime-primary');
   const pauseButton = makeButton('暂停', 'pause');
   const previewButton = makeButton('试听提示音', 'preview');
-  const switchButton = makeButton('切换到浏览器报时', 'switch-browser', 'chime-primary');
   const settingsLink = node('a', 'chime-link', '报时设置 →'); settingsLink.href = '#/chime';
   append(actions, startButton, pauseButton, previewButton);
-  if (retireNative) append(actions, switchButton);
   append(actions, settingsLink);
   const message = node('p', 'chime-message'); message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite'); message.dataset.chimeMessage = 'true';
   const periodFooter = node('div', 'chime-period-footer');
   append(periodFooter, count, tags, empty);
   const clockRow = node('div', 'chime-clock-row');
   append(clockRow, clock, runtimeStatus);
-  append(summary, clockRow);
-  if (!retireNative) append(summary, preferences);
-  append(summary, actions, message, periodFooter);
+  append(summary, clockRow, preferences, actions, message, periodFooter);
   summaryHost.replaceChildren(summary);
 
   const settings = node('section', 'chime-settings'); settings.setAttribute('aria-labelledby', 'chime-settings-title');
   const settingsTitle = node('h2', '', '自然周期报时设置'); settingsTitle.id = 'chime-settings-title';
-  const explanation = node('p', 'chime-explanation', mode === 'native' && !retireNative ? '周期按北京时间自然边界计算；后台助手执行报时。助手进程重启后保持暂停，需点击开始报时。' : '周期按北京时间自然边界计算；页面恢复后从下一个未来边界继续，不补播错过的报时。');
+  const explanation = node('p', 'chime-explanation', mode === 'native' ? '周期按北京时间自然边界计算；后台助手执行报时。助手进程重启后保持暂停，需点击开始报时。' : '周期按北京时间自然边界计算；页面恢复后从下一个未来边界继续，不补播错过的报时。');
   const slotGrid = node('div', 'chime-slot-grid');
   const slotControls = new Map();
   for (let index = 0; index < 5; index += 1) {
@@ -5230,7 +5232,6 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
   startButton.addEventListener('click', () => onStart?.());
   pauseButton.addEventListener('click', () => onPause?.());
   previewButton.addEventListener('click', () => onPreview?.());
-  switchButton.addEventListener('click', () => onModeChange?.('browser'));
 
   function refreshVoices(chime = currentChime) {
     const voices = mode === 'native' ? (getVoices?.() || []) : (globalThis.speechSynthesis?.getVoices?.() || []);
@@ -5296,19 +5297,7 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
       const connectionText = NATIVE_STATUS_LABELS[status.connectionState || 'DISCONNECTED'] || '状态未知';
       const runtimeText = NATIVE_STATUS_LABELS[status.runtimeState || 'UNKNOWN'] || '状态未知';
       const unavailable = status.connectionState !== 'CONNECTED' || status.busy;
-      if (retireNative) {
-        runtimeStatus.textContent = `旧后台助手 · ${connectionText} · ${runtimeText}`;
-        const progress = status.modeSwitch?.busy;
-        const result = status.modeSwitch?.message;
-        message.textContent = progress ? '正在确认旧助手已暂停…' : result || '首次切换到浏览器报时后，即可开始报时或试听。';
-        message.hidden = false;
-        startButton.disabled = true;
-        pauseButton.disabled = Boolean(status.locked || progress || unavailable || status.runtimeState !== 'RUNNING');
-        previewButton.disabled = true;
-        switchButton.disabled = Boolean(status.locked || status.busy || progress);
-        runtimeStatus.dataset.kind = result ? 'error' : 'normal';
-        return;
-      }
+      const needsUpgrade = pageBound && status.connectionState === 'CONNECTED' && status.capabilities?.pageBoundPlayback !== true;
       const configText = NATIVE_STATUS_LABELS[status.configState || 'UNKNOWN'] || '状态未知';
       runtimeStatus.textContent = `后台助手 · ${connectionText} · 协议 ${status.protocolVersion || '?'} · ${runtimeText} · ${configText}`;
       const messages = [];
@@ -5319,7 +5308,8 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
       }
       if (status.message) messages.push(status.message);
       if (status.connectionState !== 'CONNECTED') messages.push('当前后台运行状态未知；不会自动切换浏览器报时。');
-      if (status.configState === 'MISMATCH') messages.push(status.runtimeState === 'RUNNING' ? '后台助手正在按另一份已应用配置运行；点击开始报时将同步当前网页配置并继续。' : '网页与助手配置不同；点击开始报时同步。');
+      if (needsUpgrade) messages.push('请将本机后台助手升级到支持关页即停的版本，再开始报时或试听。');
+      else if (status.configState === 'MISMATCH') messages.push(status.runtimeState === 'RUNNING' ? '后台助手正在按另一份已应用配置运行；点击开始报时将同步当前网页配置并继续。' : '网页与助手配置不同；点击开始报时同步。');
       if (!pageBound && status.connectionState === 'CONNECTED' && status.helperStatus?.launchManaged === true) messages.push('后台助手由登录服务启动；重启后需手动开始报时。');
       if (status.connectionState === 'CONNECTED' && status.helperStatus?.lastRebaseReason === 'wake') messages.push('最近唤醒后已重新对齐未来报时；睡眠期间的提醒不补播。');
       messages.push('后台助手模式仅使用提示音和中文语音，不使用系统通知。');
@@ -5327,9 +5317,9 @@ function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceCh
       if (status.helperStatus?.tls?.state === 'TLS_ROOT_REPLACEMENT_REQUIRED') messages.push('本机 HTTPS 根证书需明确更换；请按个人版恢复说明处理。');
       if (currentChime?.selectedVoiceURI && !(getVoices?.() || []).some(v => v.voiceURI === currentChime.selectedVoiceURI)) messages.push('已保存的声音在后台助手中不可用，当前使用中文默认声音。');
       message.textContent = messages.join(' '); message.hidden = !message.textContent;
-      startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid || inactive);
+      startButton.disabled = Boolean(status.locked || unavailable || needsUpgrade || status.preferenceInvalid || inactive);
       pauseButton.disabled = Boolean(status.locked || unavailable || status.runtimeState !== 'RUNNING');
-      previewButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
+      previewButton.disabled = Boolean(status.locked || unavailable || needsUpgrade || status.preferenceInvalid);
       runtimeStatus.dataset.kind = messages.length ? 'error' : 'normal';
       return;
     }
@@ -7321,7 +7311,8 @@ const localBiasHost = ['127.0.0.1','localhost','[::1]'].includes(appLocation?.ho
 const pagesBiasHost = appLocation?.protocol === 'https:' && appLocation.hostname === 'xhb-d.github.io' &&
   appLocation.pathname.startsWith('/intraday-task-cards/');
 const candidateMode = document.body?.dataset?.bias121 === 'v121' && (localBiasHost || pagesBiasHost);
-const localPageChime = candidateMode && appLocation?.origin === 'http://127.0.0.1:17841';
+const pageBoundChime = candidateMode && (pagesBiasHost || appLocation?.origin === 'http://127.0.0.1:17841');
+const browserOnlyChime = candidateMode && !pageBoundChime;
 const candidateSymbol = symbol => candidateMode && bias121.symbols.includes(symbol);
 const homeSymbols = candidateMode ? bias121.symbols : reviewModel.symbols;
 const attentionEnabled = document.body?.dataset?.attention === 'v01';
@@ -7349,10 +7340,9 @@ function saveReview(review) {
 }
 
 try { storage = globalThis.localStorage; } catch (_) { storage = null; }
-const chimeExecutionPreference = candidateMode && localBiasHost && !localPageChime ? {mode:'browser'} :
+const chimeExecutionPreference = browserOnlyChime ? {mode:'browser'} :
   readChimeExecutionPreference(storage, candidateMode ? '' : appLocation?.search || '');
 const nativeChimeDevMode = chimeExecutionPreference.mode === 'native';
-const retireNativeChime = candidateMode && nativeChimeDevMode && !localPageChime;
 let chimeModeSwitch = null;
 let chimeModeChangedExternally = false;
 let observedAudioContext = null;
@@ -7531,7 +7521,7 @@ function persistChime(next, changedSlotId = null) {
     const candidate = copy(unified); candidate.sections.chime = copy(next);
     unified = saveUnified(candidate, {}, 'chime_settings_commit');
     state.lastSavedAt = unified.savedAt; lastRaw = JSON.stringify(unified); saveError = ''; chimeStatusMessage = '';
-    chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
+    chimeCoordinator?.settingsChanged(); chimeScheduler?.update(changedSlotId); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); storageStatus(); renderChime(); return true;
   } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); renderChime(); return false; }
 }
 function renderAll() { return preserveScrollPosition(() => { try { const visibleSymbols = attentionEnabled ? reviewRows().map(r=>r.symbol) : visibleCommoditySymbols(ORDER, commodityPreferences); renderCommodityDashboard(); cardsEl.className = `cards cards--count-${visibleSymbols.length}`; cardsEl.innerHTML = corruption ? '<section class="migration-blocked"><h2>旧版交易数据需要人工检查</h2><p>系统没有自动修改原数据。</p><button type="button" id="blocked-export-raw">导出原始数据</button></section>' : visibleSymbols.map(renderCard).join(''); if (corruption) { cardsEl.inert = false; document.querySelector('#blocked-export-raw')?.addEventListener('click', () => download(lastRaw || '', `原始数据_${dateKey(now())}.json`, 'application/json')); } renderHistory(); storageStatus(); renderChime(); expectationPanel?.sync(); if (globalThis.location?.hash === '#/exit-research') researchWorkbench?.refresh(); } catch (error) { if (!error.code) error.code = 'RENDER_STATE_ERROR'; throw error; } }); }
@@ -7552,15 +7542,15 @@ function finishConfirmation(confirmed) {
       const result = continueLegacyChimeRecovery(storage, { expectedRaw: recoveryCanonicalRaw, expectedLegacyRaw: recoveryLegacyRaw, preview:true });
       unified = result.state; state = copy(unified.sections.intraday.state); state.lastSavedAt = unified.savedAt; lastRaw = JSON.stringify(unified);
       legacyChimeRecovery = false; recoveryCanonicalRaw = null; recoveryLegacyRaw = null; saveError = ''; restoredNotice = '已按明确确认忽略无法识别的旧报时设置；原旧键保持不变，当前使用默认报时设置。';
-      appearanceView?.render(unified.preferences.appearance); dashboardView?.render(); fullRiskView?.render(); chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); renderAll(); announce('旧报时设置已忽略；统一存档已安全升级，原始旧键保持不变');
+      appearanceView?.render(unified.preferences.appearance); dashboardView?.render(); fullRiskView?.render(); chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); renderAll(); announce('旧报时设置已忽略；统一存档已安全升级，原始旧键保持不变');
     } catch (error) { reportDiagnostic(error, { phase: 'chime_legacy_recovery' }); saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('旧报时设置未忽略；原始数据保持不变，请重新检查存档'); }
     return;
   }
   if (writeLocked()) { announce('检测到存档冲突或回读不一致；当前页面已锁定，本次确认未应用'); return; }
   if (action.kind !== 'restore' && storage?.getItem && storage.getItem(UNIFIED_KEY) !== action.storageRaw) { externalConflict = true; storageStatus(); announce('存档已被其他页面修改；请刷新后重新确认'); return; }
   if (action.revision !== state.revision) { reportDiagnostic(Object.assign(new Error('确认操作版本已过期'), { code: 'REVISION_CONFLICT' }), { phase: 'confirmation', relevantSymbol: action.symbol || null }); announce('任务已变化，本次确认未应用'); return; }
-  if (action.kind === 'restore') { try { if (writeLocked()) return; assertArchiveRetention(state,action.unified.sections.intraday.state); assertCandidateRetention(unified,action.unified); const saved = saveUnified(action.unified, { preImport: true, expectedRaw: action.storageRaw }, 'unified_import_commit'); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); appearanceView?.render(unified.preferences.appearance); restoredNotice = `已恢复${action.importKind === 'unified' ? '完整备份' : '风险管理器备份'}。${action.migrated ? '其中日内数据已迁移为 V6。' : ''}仍须对照交易平台核对当前任务与持仓。`; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('备份已恢复；旧记录未合并，不发送任何订单'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('导入前快照或统一存档写入失败；当前内存未改变'); } return; }
-  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = withBiasBoard(makeUnified(fresh)); assertArchiveRetention(state,candidate.sections.intraday.state); assertCandidateRetention(unified,candidate); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode && !retireNativeChime) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
+  if (action.kind === 'restore') { try { if (writeLocked()) return; assertArchiveRetention(state,action.unified.sections.intraday.state); assertCandidateRetention(unified,action.unified); const saved = saveUnified(action.unified, { preImport: true, expectedRaw: action.storageRaw }, 'unified_import_commit'); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); appearanceView?.render(unified.preferences.appearance); restoredNotice = `已恢复${action.importKind === 'unified' ? '完整备份' : '风险管理器备份'}。${action.migrated ? '其中日内数据已迁移为 V6。' : ''}仍须对照交易平台核对当前任务与持仓。`; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('备份已恢复；旧记录未合并，不发送任何订单'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); announce('导入前快照或统一存档写入失败；当前内存未改变'); } return; }
+  if (action.kind === 'fresh') { try { const fresh = makeEnvelope(intradayV6.createWorkspace(now()), now()); const candidate = withBiasBoard(makeUnified(fresh)); assertArchiveRetention(state,candidate.sections.intraday.state); assertCandidateRetention(unified,candidate); const saved = saveUnified(candidate); unified = saved; state = copy(saved.sections.intraday.state); state.lastSavedAt = saved.savedAt; lastRaw = JSON.stringify(saved); corruption = false; saveError = ''; chimeCoordinator?.settingsChanged(); chimeScheduler?.update(); if (nativeChimeDevMode) void chimeExecution?.settingsSaved(); restoredNotice = '已明确开始空白工作区；原异常存档已保留在原始导出中。'; dashboardView?.render(); fullRiskView?.render(); renderAll(); announce('已开始空白工作区；请按实际交易状态重新建立任务'); } catch (error) { saveError = error.code || 'StorageUnavailable'; storageStatus(); } return; }
   if (action.kind === 'reset-bias-demo') {
     if (!localBiasDemo) return;
     const candidate = copy(unified);
@@ -7813,13 +7803,13 @@ chimeExecution = createChimeExecutionBackend({
   },
   createNative: () => createNativeHelperBackend({
     getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent,
-    pageBound: localPageChime,
+    pageBound: pageBoundChime,
     onChange: () => { chimeView?.refreshVoices(); renderChime(); }
   })
 });
 chimeModeSwitch = createChimeModeSwitch({
-  backend: chimeExecution, storage,
-  createNative: () => createNativeHelperBackend({ getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent, pageBound: localPageChime }),
+  backend: chimeExecution, storage, requirePageBound: pageBoundChime,
+  createNative: () => createNativeHelperBackend({ getCanonical: () => ({ chime: unified?.sections?.chime, revision: unified?.revision }), isDataCurrent: chimeDataCurrent, pageBound: pageBoundChime }),
   verifyBrowser: () => verifyBrowserQuiescent({ backend: chimeExecution, storage, locks: globalThis.navigator?.locks }),
   reload: () => { const url = new URL(globalThis.location.href); url.searchParams.delete('nativeChime'); if (url.href === globalThis.location.href) globalThis.location.reload(); else globalThis.location.replace(url.href); },
   onChange: () => renderChime()
@@ -7831,7 +7821,7 @@ window.addEventListener('storage', event => {
     if (nextMode.mode === 'browser' && !nextMode.startRequired) return;
   }
   if (chimeExecution.mode === 'browser') { chimeOutput?.stop(); chimeCoordinator?.invalidate('本机模式已在另一页面改变；当前页已停止报时。'); chimeScheduler?.stop(); }
-  else if (localPageChime) chimeExecution.pageLeft();
+  else if (pageBoundChime) chimeExecution.pageLeft();
   chimeView?.showMessage('本机报时模式已改变；请重载当前页面后操作。');
   // Do not let an old tab subsequently START/preview its stale engine.
   chimeModeChangedExternally = true; renderChime();
@@ -7840,15 +7830,15 @@ chimeView = initChimeView({
   summaryHost: document.querySelector('#chime-summary-host'), settingsHost: document.querySelector('#chime-settings-host'),
   onSlotChange: (slotId, next) => persistChime(next, slotId),
   onPreferenceChange: (_key, next) => persistChime(next),
-  mode: chimeExecution.mode, browserOnly:candidateMode && !retireNativeChime && !localPageChime, retireNative:retireNativeChime,
-  pageBound: localPageChime,
+  mode: chimeExecution.mode, browserOnly: browserOnlyChime,
+  pageBound: pageBoundChime,
   onModeChange: next => {
-    if (!chimeModeChangedExternally && (!candidateMode || localPageChime || (retireNativeChime && next === 'browser'))) void chimeModeSwitch.switchMode(next);
+    if (!chimeModeChangedExternally && !browserOnlyChime) void chimeModeSwitch.switchMode(next);
   },
   getVoices: nativeChimeDevMode ? () => chimeExecution.getVoices() : undefined,
-  onStart: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); },
+  onStart: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.start(); },
   onPause: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.pause(); },
-  onPreview: () => { if (!retireNativeChime && !chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
+  onPreview: () => { if (!chimeModeChangedExternally && !chimeModeSwitch.getStatus().busy) void chimeExecution.preview(); }
 });
 if (attentionEnabled) {
   attentionView = mountAttention({ read: readReview, save: saveReview, current: chimeDataCurrent,
@@ -7905,9 +7895,9 @@ if (nativeChimeDevMode) {
   void chimeExecution.refresh();
   setInterval(() => { if (document.visibilityState !== 'hidden') void chimeExecution.refresh(); }, 3000);
   window.addEventListener('focus', () => { void chimeExecution.refresh(); });
-  window.addEventListener('pagehide', () => { if (localPageChime) chimeExecution.pageLeft(); });
+  window.addEventListener('pagehide', () => { if (pageBoundChime) chimeExecution.pageLeft(); });
   window.addEventListener('pageshow', () => {
-    if (localPageChime && !chimeModeChangedExternally) chimeExecution.pageReturned();
+    if (pageBoundChime && !chimeModeChangedExternally) chimeExecution.pageReturned();
     void chimeExecution.refresh();
   });
 }

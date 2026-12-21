@@ -35,7 +35,7 @@ export async function verifyBrowserQuiescent({ backend, storage, locks, now = Da
   return false;
 }
 
-export function createChimeModeSwitch({ backend, createNative, storage, verifyBrowser, reload, onChange = () => {} }) {
+export function createChimeModeSwitch({ backend, createNative, storage, verifyBrowser, reload, requirePageBound = false, onChange = () => {} }) {
   let busy = false, message = '';
   const status = () => ({ busy, message });
   async function switchMode(next) {
@@ -43,10 +43,16 @@ export function createChimeModeSwitch({ backend, createNative, storage, verifyBr
     busy = true; message = ''; onChange(status());
     try {
       if (backend.mode === 'browser') {
+        let native;
+        if (requirePageBound) {
+          native = createNative();
+          if (!(await native.refresh()).ok) throw Error('无法连接本机后台助手，请检查安装和连接状态。');
+          if (native.getStatus().capabilities?.pageBoundPlayback !== true) throw Error('请先升级本机后台助手以支持关页即停。');
+        }
         const result = await backend.pause();
         if (!result?.ok || !(await verifyBrowser())) throw Error('尚未确认浏览器报时权已释放；未启用后台助手。');
         backend.stopForSwitch?.();
-        const native = createNative();
+        native ??= createNative();
         // An already-running helper must also be stopped before explicit mode setup changes its snapshot.
         if (!(await native.pause()).ok || native.getStatus().runtimeState !== 'PAUSED') throw Error('无法连接并确认后台助手已暂停；浏览器保持暂停。');
         if (!(await native.settingsSaved()).ok || native.getStatus().configState !== 'IN_SYNC') throw Error('当前配置未被后台助手确认；浏览器保持暂停。');

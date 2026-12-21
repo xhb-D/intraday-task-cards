@@ -28,7 +28,7 @@ function makeButton(text, action, className = '') {
   return button;
 }
 
-export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, retireNative = false, pageBound = false }) {
+export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPreferenceChange, onStart, onPause, onPreview, mode = 'browser', getVoices, onModeChange, browserOnly = false, pageBound = false }) {
   if (!summaryHost || !settingsHost) return { render() {}, refreshVoices() {}, showMessage() {} };
 
   const summary = node('section', 'chime-panel'); summary.setAttribute('aria-label', '自然周期报时');
@@ -38,13 +38,13 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
   const modeHint = node('p', 'chime-message', mode === 'browser' ? '请保持报时页可见。切换标签页或最小化会停止本页报时。需要后台报时可选择已安装的后台助手。' : pageBound ? '看板关闭后，后台助手停止报时。重新打开后点击「开始报时」。' : '后台助手断连不会切回浏览器。仅使用提示音和中文语音，不使用系统通知。');
   modeSelect.addEventListener('change', () => { const next = modeSelect.value; modeSelect.value = mode; onModeChange?.(next); });
   const setupButton = makeButton('安装和连接说明', 'setup');
-  const setupHelp = node('p', 'chime-message', '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
+  const setupHelp = node('p', 'chime-message', pageBound ? '后台助手报时需要本机安装 0.5.0 或更新版本并完成 HTTPS 信任设置。' : '本机个人版需先安装后台助手并完成 Personal HTTPS 信任设置，再选择后台助手报时；连接后点击开始报时。助手重启后保持暂停；断连请检查登录服务和证书状态。'); setupHelp.hidden = true;
   setupButton.addEventListener('click', () => { setupHelp.hidden = !setupHelp.hidden; });
   const modeRow = node('div', 'chime-mode-row');
   append(modeRow, controlLabel('本机报时方式', modeSelect, 'chime-mode-label'), modeHint, setupButton);
   if (browserOnly) {
     append(summary, node('p', 'chime-message', '浏览器报时随页面关闭而停止。'));
-  } else if (!retireNative) append(summary, modeRow, setupHelp);
+  } else append(summary, modeRow, setupHelp);
   const clock = node('time', 'chime-clock', '北京时间 --:--:--'); clock.dataset.chimeClock = 'true';
   const runtimeStatus = node('p', 'chime-runtime', '全局已暂停'); runtimeStatus.dataset.chimeRuntime = 'true'; runtimeStatus.setAttribute('role', 'status'); runtimeStatus.setAttribute('aria-live', 'polite');
   const tags = node('div', 'chime-tags'); tags.dataset.chimeTags = 'true'; tags.setAttribute('role', 'list');
@@ -59,30 +59,26 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
   const notifyToggle = controlLabel(mode === 'native' ? '系统通知（后台助手不使用）' : '浏览器系统通知', notifyEnabled, 'chime-check');
   const preferenceError = node('p', 'chime-slot-error'); preferenceError.dataset.preferenceError = 'true'; preferenceError.setAttribute('role', 'status'); preferenceError.setAttribute('aria-live', 'polite');
   append(preferences, preferencesLegend, voiceToggle, controlLabel('播放声音', voiceSelect, 'chime-field'));
-  if (!browserOnly) append(preferences,notifyToggle);
+  if (!browserOnly && !pageBound) append(preferences,notifyToggle);
   append(preferences,preferenceError);
   const actions = node('div', 'chime-actions');
-  const startButton = makeButton('开始报时', 'start', retireNative ? '' : 'chime-primary');
+  const startButton = makeButton('开始报时', 'start', 'chime-primary');
   const pauseButton = makeButton('暂停', 'pause');
   const previewButton = makeButton('试听提示音', 'preview');
-  const switchButton = makeButton('切换到浏览器报时', 'switch-browser', 'chime-primary');
   const settingsLink = node('a', 'chime-link', '报时设置 →'); settingsLink.href = '#/chime';
   append(actions, startButton, pauseButton, previewButton);
-  if (retireNative) append(actions, switchButton);
   append(actions, settingsLink);
   const message = node('p', 'chime-message'); message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite'); message.dataset.chimeMessage = 'true';
   const periodFooter = node('div', 'chime-period-footer');
   append(periodFooter, count, tags, empty);
   const clockRow = node('div', 'chime-clock-row');
   append(clockRow, clock, runtimeStatus);
-  append(summary, clockRow);
-  if (!retireNative) append(summary, preferences);
-  append(summary, actions, message, periodFooter);
+  append(summary, clockRow, preferences, actions, message, periodFooter);
   summaryHost.replaceChildren(summary);
 
   const settings = node('section', 'chime-settings'); settings.setAttribute('aria-labelledby', 'chime-settings-title');
   const settingsTitle = node('h2', '', '自然周期报时设置'); settingsTitle.id = 'chime-settings-title';
-  const explanation = node('p', 'chime-explanation', mode === 'native' && !retireNative ? '周期按北京时间自然边界计算；后台助手执行报时。助手进程重启后保持暂停，需点击开始报时。' : '周期按北京时间自然边界计算；页面恢复后从下一个未来边界继续，不补播错过的报时。');
+  const explanation = node('p', 'chime-explanation', mode === 'native' ? '周期按北京时间自然边界计算；后台助手执行报时。助手进程重启后保持暂停，需点击开始报时。' : '周期按北京时间自然边界计算；页面恢复后从下一个未来边界继续，不补播错过的报时。');
   const slotGrid = node('div', 'chime-slot-grid');
   const slotControls = new Map();
   for (let index = 0; index < 5; index += 1) {
@@ -144,7 +140,6 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
   startButton.addEventListener('click', () => onStart?.());
   pauseButton.addEventListener('click', () => onPause?.());
   previewButton.addEventListener('click', () => onPreview?.());
-  switchButton.addEventListener('click', () => onModeChange?.('browser'));
 
   function refreshVoices(chime = currentChime) {
     const voices = mode === 'native' ? (getVoices?.() || []) : (globalThis.speechSynthesis?.getVoices?.() || []);
@@ -210,19 +205,7 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
       const connectionText = NATIVE_STATUS_LABELS[status.connectionState || 'DISCONNECTED'] || '状态未知';
       const runtimeText = NATIVE_STATUS_LABELS[status.runtimeState || 'UNKNOWN'] || '状态未知';
       const unavailable = status.connectionState !== 'CONNECTED' || status.busy;
-      if (retireNative) {
-        runtimeStatus.textContent = `旧后台助手 · ${connectionText} · ${runtimeText}`;
-        const progress = status.modeSwitch?.busy;
-        const result = status.modeSwitch?.message;
-        message.textContent = progress ? '正在确认旧助手已暂停…' : result || '首次切换到浏览器报时后，即可开始报时或试听。';
-        message.hidden = false;
-        startButton.disabled = true;
-        pauseButton.disabled = Boolean(status.locked || progress || unavailable || status.runtimeState !== 'RUNNING');
-        previewButton.disabled = true;
-        switchButton.disabled = Boolean(status.locked || status.busy || progress);
-        runtimeStatus.dataset.kind = result ? 'error' : 'normal';
-        return;
-      }
+      const needsUpgrade = pageBound && status.connectionState === 'CONNECTED' && status.capabilities?.pageBoundPlayback !== true;
       const configText = NATIVE_STATUS_LABELS[status.configState || 'UNKNOWN'] || '状态未知';
       runtimeStatus.textContent = `后台助手 · ${connectionText} · 协议 ${status.protocolVersion || '?'} · ${runtimeText} · ${configText}`;
       const messages = [];
@@ -233,7 +216,8 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
       }
       if (status.message) messages.push(status.message);
       if (status.connectionState !== 'CONNECTED') messages.push('当前后台运行状态未知；不会自动切换浏览器报时。');
-      if (status.configState === 'MISMATCH') messages.push(status.runtimeState === 'RUNNING' ? '后台助手正在按另一份已应用配置运行；点击开始报时将同步当前网页配置并继续。' : '网页与助手配置不同；点击开始报时同步。');
+      if (needsUpgrade) messages.push('请将本机后台助手升级到支持关页即停的版本，再开始报时或试听。');
+      else if (status.configState === 'MISMATCH') messages.push(status.runtimeState === 'RUNNING' ? '后台助手正在按另一份已应用配置运行；点击开始报时将同步当前网页配置并继续。' : '网页与助手配置不同；点击开始报时同步。');
       if (!pageBound && status.connectionState === 'CONNECTED' && status.helperStatus?.launchManaged === true) messages.push('后台助手由登录服务启动；重启后需手动开始报时。');
       if (status.connectionState === 'CONNECTED' && status.helperStatus?.lastRebaseReason === 'wake') messages.push('最近唤醒后已重新对齐未来报时；睡眠期间的提醒不补播。');
       messages.push('后台助手模式仅使用提示音和中文语音，不使用系统通知。');
@@ -241,9 +225,9 @@ export function initChimeView({ summaryHost, settingsHost, onSlotChange, onPrefe
       if (status.helperStatus?.tls?.state === 'TLS_ROOT_REPLACEMENT_REQUIRED') messages.push('本机 HTTPS 根证书需明确更换；请按个人版恢复说明处理。');
       if (currentChime?.selectedVoiceURI && !(getVoices?.() || []).some(v => v.voiceURI === currentChime.selectedVoiceURI)) messages.push('已保存的声音在后台助手中不可用，当前使用中文默认声音。');
       message.textContent = messages.join(' '); message.hidden = !message.textContent;
-      startButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid || inactive);
+      startButton.disabled = Boolean(status.locked || unavailable || needsUpgrade || status.preferenceInvalid || inactive);
       pauseButton.disabled = Boolean(status.locked || unavailable || status.runtimeState !== 'RUNNING');
-      previewButton.disabled = Boolean(status.locked || unavailable || status.preferenceInvalid);
+      previewButton.disabled = Boolean(status.locked || unavailable || needsUpgrade || status.preferenceInvalid);
       runtimeStatus.dataset.kind = messages.length ? 'error' : 'normal';
       return;
     }
