@@ -2,6 +2,14 @@
 
 正式页面使用 V6 状态卡。CL、GC、ES 顺序显示，每个品种独立记录一套 30M 偏见与观察方向。交易档案、风险设置和复核记录保存在同一浏览器的本地存档。打开新版会读取现有统一存档，第一次保存新版判断前会备份旧存档。可以从「导出 / 备份」下载完整 JSON。
 
+## macOS 后台报时助手
+
+在另一台 Mac 上，下载 0.5.0 安装包后按说明安装，即可在正式看板选择「后台助手报时」。每台 Mac 在安装时生成自己的证书。
+
+- [下载 macOS 0.5.0 安装包（Apple 芯片和 Intel）](https://github.com/xhb-D/intraday-task-cards/releases/download/chime-helper-v0.5.0/ChimeHelper-0.5.0-macOS-universal.zip)
+- [安装与升级说明](macos/安装说明.md)
+- [Swift 源码](macos/macos-chime-helper/Sources)
+
 以下是旧版 V4 的历史说明。
 
 本地、无网络的桌面浏览器工具，用于保持 GC、CL、ES 的日内交易任务状态。界面字段标题为“市场结构（MTF chanlun）”，其 3M 周期由卡片右上角的 `3M` 徽标说明。它不读取行情、不连接 TradingView 或券商，也不发送订单。
